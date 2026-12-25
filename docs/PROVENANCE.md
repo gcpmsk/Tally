@@ -61,10 +61,10 @@ the file is not a repack, not patched, and not modified after signing.
 
 ## The parts rebuild the same file
 
-`npm run build` writes three parts. Joining them and hashing:
+`npm run build` writes the parts. Joining them and hashing:
 
 ```
-$ cat download/setup.exe.part01 download/setup.exe.part02 download/setup.exe.part03 > setup.exe
+$ cat download/setup.exe.part* > setup.exe
 $ sha256sum setup.exe
 3364f1086a1a313e812ccad1a05d68b892bd83b1ba1dd0bdf7eb182a2fcec559  setup.exe
 $ cmp setup.exe installer/setup.exe && echo IDENTICAL

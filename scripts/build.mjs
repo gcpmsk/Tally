@@ -24,8 +24,9 @@ const SITE = path.join(ROOT, 'site');
 const DIST = path.join(ROOT, 'dist');
 const DOWNLOAD = path.join(DIST, 'download');
 
-// 24 MiB -> comfortably under the 25 MiB (26,214,400 byte) Pages asset limit.
-const CHUNK_SIZE = 24 * 1024 * 1024;
+// 5 MiB: under the 25 MiB Cloudflare Pages asset limit AND under the 5 MiB
+// Workers static-assets limit (5,242,880 bytes), so one build works on both.
+const CHUNK_SIZE = 5 * 1024 * 1024;
 
 const META = {
   product: 'TallyPrime',

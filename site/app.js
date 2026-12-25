@@ -1,10 +1,10 @@
 /**
  * Download + reassemble the installer in the browser.
  *
- * Cloudflare Pages caps a single asset at 25 MiB, so the ~69 MiB installer is
- * served as three 24 MiB parts. We fetch the parts, join them in order, check
- * the SHA-256 against the manifest, and only then hand the blob to the browser
- * as `setup.exe`.
+ * Cloudflare caps asset sizes (25 MiB on Pages, 5 MiB on Workers), so the
+ * ~69 MiB installer is served as small parts. We fetch the parts, join them in
+ * order, check the SHA-256 against the manifest, and only then hand the blob to
+ * the browser as `setup.exe`.
  */
 
 const $ = (id) => document.getElementById(id);

@@ -3,9 +3,9 @@
 A tiny static download site for the **genuine, digitally signed** TallyPrime installer
 (`Tally Setup 1.1.7.2.1`), built to run on **Cloudflare Pages**.
 
-The site serves the installer as three <25 MiB parts (Pages caps a single asset at
-25 MiB) and the browser joins them back into one `setup.exe`, verifying the
-SHA-256 against a manifest before saving.
+The site serves the installer as small parts (5 MiB each — under both the 25 MiB
+Pages limit and the 5 MiB Workers limit) and the browser joins them back into one
+`setup.exe`, verifying the SHA-256 against a manifest before saving.
 
 - **Installer**: `installer/setup.exe` — 72,449,288 bytes (69.09 MiB)
 - **SHA-256**: `3364f1086a1a313e812ccad1a05d68b892bd83b1ba1dd0bdf7eb182a2fcec559`
@@ -61,10 +61,8 @@ Full walkthrough of both: [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md).
 ## How the download works
 
 ```
-dist/download/setup.exe.part01   25,165,824 bytes
-dist/download/setup.exe.part02   25,165,824 bytes
-dist/download/setup.exe.part03   22,117,640 bytes
-dist/installer-manifest.json     size + sha256 + per-part sha256
+dist/download/setup.exe.part01 … part14   5,242,880 bytes each; part14 4,291,848
+dist/installer-manifest.json            size + sha256 + per-part sha256
 ```
 
 `app.js` fetches the parts one at a time, checks each part's size and hash,

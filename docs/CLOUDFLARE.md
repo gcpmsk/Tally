@@ -7,16 +7,17 @@ global CDN. This guide covers the whole flow from zero to a live `*.pages.dev` U
 
 ## Why the installer is split into parts
 
-Cloudflare Pages has a **hard limit of 25 MiB per file** (26,214,400 bytes).
-The Tally installer is 69.09 MiB, so it cannot be uploaded as one file.
+Cloudflare Pages has a **hard limit of 25 MiB per file** (26,214,400 bytes), and
+Cloudflare Workers static assets cap at **5 MiB per file**. The Tally installer is
+69.09 MiB, so it cannot be uploaded as one file.
 
-The build therefore splits it into three parts, each <25 MiB:
+The build therefore splits it into **5 MiB parts** (14 of them). That is under both
+limits, so the same build works on Pages and on Workers:
 
 | Part | Size |
 | --- | --- |
-| `setup.exe.part01` | 25,165,824 bytes (24.0 MiB) |
-| `setup.exe.part02` | 25,165,824 bytes (24.0 MiB) |
-| `setup.exe.part03` | 22,117,640 bytes (21.1 MiB) |
+| `setup.exe.part01` … `part13` | 5,242,880 bytes (5.0 MiB) each |
+| `setup.exe.part14` | 4,291,848 bytes (4.1 MiB) |
 
 The browser joins them back and verifies the SHA-256 before saving `setup.exe`.
 
@@ -113,7 +114,7 @@ npx wrangler pages deploy dist --project-name tally-download
 1. `https://<project>.pages.dev/` loads the page.
 2. `https://<project>.pages.dev/installer-manifest.json` returns the manifest
    (it lists `size: 72449288` and the SHA-256).
-3. `https://<project>.pages.dev/download/setup.exe.part01` downloads (24 MiB).
+3. `https://<project>.pages.dev/download/setup.exe.part01` downloads (5 MiB).
 4. Click **Download setup.exe** on the page — the progress bar fills, and you get
    “✓ SHA-256 verified”.
 
@@ -133,12 +134,12 @@ custom domain**. The domain must already be on Cloudflare DNS. HTTPS is automati
 
 | Limit | Value |
 | --- | --- |
-| Max file size per asset | 25 MiB — hence the 3 parts |
+| Max file size per asset | 25 MiB on Pages / 5 MiB on Workers — hence the 5 MiB parts |
 | Files per deployment | 20,000 |
 | Free builds per month | 500 |
 | Bandwidth | unlimited |
 
-If you ever want a **single** `setup.exe` download link instead of three parts,
+If you ever want a **single** `setup.exe` download link instead of parts,
 put the file in an **R2 bucket** (Cloudflare's object storage, no 25 MiB limit) and
 link to it from the page. That is optional — the current setup works on the free plan.
 

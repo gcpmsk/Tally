@@ -116,7 +116,7 @@
       <summary>Individual parts (manual download)</summary>
       <p class="tiny">Agar browser download fail ho jaaye to parts alag-alag download karke jodein.</p>
       <ol class="parts-list" id="partsList"><li>loading…</li></ol>
-      <pre class="code"><code>copy /b setup.exe.part01+setup.exe.part02+setup.exe.part03 setup.exe</code></pre>
+      <pre class="code"><code>copy /b setup.exe.part* setup.exe</code></pre>
     </details>
   </section>
 
@@ -208,10 +208,10 @@
     </details>
 
     <details class="card faq-item">
-      <summary>Download 3 parts me kyun hai?</summary>
-      <p>Cloudflare Pages me ek file ka limit 25&nbsp;MiB hai, aur installer ~69&nbsp;MiB ka hai.
-      Isliye build usse 24&nbsp;MiB ke parts me todta hai; browser unhe jodta hai aur SHA&#8209;256
-      verify karke single <code>setup.exe</code> save karta hai.</p>
+      <summary>Download parts me kyun hai?</summary>
+      <p>Cloudflare ek file ka size limit lagata hai, aur installer ~69&nbsp;MiB ka hai.
+      Isliye build usse chhote parts (5&nbsp;MiB each) me todta hai; browser unhe jodta hai
+      aur SHA&#8209;256 verify karke single <code>setup.exe</code> save karta hai.</p>
     </details>
 
     <details class="card faq-item">

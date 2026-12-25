@@ -22,7 +22,6 @@ scripts/build.mjs              ← copies site/ → dist/, splits installer into
 scripts/serve.mjs              ← local preview server (npm run dev)
 installer/setup.exe            ← the original signed installer (untouched)
 dist/                          ← build output, not committed
-.github/workflows/deploy.yml   ← auto-deploy to Cloudflare Pages on push to main
 docs/CLOUDFLARE.md             ← step-by-step Cloudflare setup
 docs/PROVENANCE.md             ← how the file was verified
 ```
@@ -50,11 +49,14 @@ pick the repo → set:
 | Build output directory | `dist` |
 | Node version | `20` (via `NODE_VERSION` env var) |
 
-**B. GitHub Actions**
+**B. Deploy manually with wrangler**
 
-Add a repository secret `CLOUDFLARE_API_TOKEN` (Pages: Edit) and
-`CLOUDFLARE_ACCOUNT_ID`, then push. The workflow in
-`.github/workflows/deploy.yml` runs the build and deploys `dist/`.
+```bash
+npm run build
+npx wrangler pages deploy dist --project-name tally-download
+```
+
+Full walkthrough of both: [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md).
 
 ## How the download works
 

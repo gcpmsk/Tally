@@ -60,29 +60,40 @@ From then on, **every push to `main` redeploys automatically**.
 
 ---
 
-## Option B — GitHub Actions deploy
-
-Use this if you prefer the build to run on GitHub rather than Cloudflare.
+## Option B — deploy manually from your computer (wrangler)
 
 **1. Create a Cloudflare API token**
 
 Cloudflare dashboard → **My Profile** → **API Tokens** → **Create Token** →
 custom token with permission **Cloudflare Pages: Edit**.
 
-**2. Copy your Account ID**
+**2. Log in with wrangler** (or export the token)
 
-Cloudflare dashboard → **Workers & Pages** → right sidebar → *Account ID*.
+```bash
+npx wrangler login
+# or, non-interactive:
+export CLOUDFLARE_API_TOKEN=...    # the token from step 1
+export CLOUDFLARE_ACCOUNT_ID=...   # Workers & Pages → right sidebar → Account ID
+```
 
-**3. Add GitHub secrets**
+**3. Create the project once** (skip on later deploys)
 
-Repository → **Settings** → **Secrets and variables** → **Actions**:
+```bash
+npx wrangler pages project create tally-download \
+  --production-branch main --compatibility-date 2024-01-01
+```
 
-| Secret | Value |
-| --- | --- |
-| `CLOUDFLARE_API_TOKEN` | the token from step 1 |
-| `CLOUDFLARE_ACCOUNT_ID` | your Account ID |
+**4. Build and deploy**
 
-**4. Push to `main`** — `.github/workflows/deploy.yml` builds and deploys `dist/`.
+```bash
+npm run build
+npx wrangler pages deploy dist --project-name tally-download
+```
+
+A GitHub Actions workflow is intentionally not included: pushing `.github/workflows/`
+requires a token with the `workflows` permission, which the repo's current token
+does not have. The Cloudflare Git integration (Option A) gives you auto-deploy
+without needing that.
 
 ---
 

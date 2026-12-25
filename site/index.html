@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TallyPrime 7.2.1 Installer — Download (Verified)</title>
+<meta name="description" content="Download the genuine, digitally signed TallyPrime 7.2.1 (Tally Setup 1.1.7.2.1) installer. Rebuilt in your browser from parts and verified with SHA-256.">
+<meta name="theme-color" content="#0f7b4f">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="#top">
+    <span class="brand-mark">T</span>
+    <span class="brand-text">TallyPrime&nbsp;Setup <em>mirror</em></span>
+  </a>
+  <nav class="nav">
+    <a href="#download">Download</a>
+    <a href="#verify">Verify</a>
+    <a href="#install">Install</a>
+    <a href="#licence">Licence</a>
+    <a href="#faq">FAQ</a>
+  </nav>
+</header>
+
+<main id="top">
+
+  <!-- ───────────────────────── HERO ───────────────────────── -->
+  <section class="hero">
+    <div class="hero-copy">
+      <p class="eyebrow">Unofficial download mirror &middot; Windows desktop installer</p>
+      <h1>TallyPrime&nbsp;7.2.1<br><span>installer, verified byte&#8209;for&#8209;byte</span></h1>
+      <p class="lead">
+        Ye wahi <strong>Tally&nbsp;Setup&nbsp;1.1.7.2.1</strong> file hai jo Tally Solutions deta hai —
+        digitally signed, kuch bhi badla nahi gaya. Download karte hi browser aapke liye
+        file jodta hai aur uska SHA&#8209;256 aapke saamne check karta hai.
+      </p>
+      <div class="sig-badge" id="sigBadge">
+        <span class="dot" aria-hidden="true"></span>
+        <span>Authenticode signature <strong>valid</strong></span>
+        <span class="sig-sep">&middot;</span>
+        <span>Tally Solutions Pvt Ltd</span>
+      </div>
+    </div>
+
+    <!-- Download card -->
+    <aside class="card download-card" id="download">
+      <div class="card-head">
+        <div>
+          <p class="kicker">Installer</p>
+          <h2 id="fileName">setup.exe</h2>
+        </div>
+        <span class="pill pill-ok" id="verifyPill">verified</span>
+      </div>
+
+      <dl class="facts">
+        <div><dt>Version</dt><dd id="factVersion">1.1.7.2.1</dd></div>
+        <div><dt>Release</dt><dd id="factRelease">7.2.1</dd></div>
+        <div><dt>Size</dt><dd id="factSize">—</dd></div>
+        <div><dt>Platform</dt><dd>Windows (x86)</dd></div>
+      </dl>
+
+      <button class="btn btn-primary" id="downloadBtn">
+        <span class="btn-label">Download setup.exe</span>
+        <span class="btn-sub" id="btnSub">loading…</span>
+      </button>
+
+      <div class="progress" id="progress" hidden>
+        <div class="progress-bar"><i id="progressFill"></i></div>
+        <div class="progress-row">
+          <span id="progressText">0%</span>
+          <span id="progressBytes">0 / 0 MB</span>
+        </div>
+      </div>
+
+      <p class="status" id="status" role="status" aria-live="polite"></p>
+
+      <details class="checksum">
+        <summary>SHA&#8209;256 checksum</summary>
+        <code id="shaValue">—</code>
+        <button class="btn btn-ghost btn-sm" id="copySha" type="button">Copy</button>
+      </details>
+
+      <p class="tiny">
+        Parts me download hota hai (Cloudflare Pages ki 25&nbsp;MiB per-file limit ki wajah se),
+        phir browser me hi ek file ban jaata hai. <a href="#verify">Verify kaise karein →</a>
+      </p>
+    </aside>
+  </section>
+
+  <!-- ───────────────────────── VERIFY ───────────────────────── -->
+  <section class="section" id="verify">
+    <h2 class="section-title">1 &middot; File verify karein</h2>
+    <p class="section-sub">
+      Mirror se aayi file ka checksum neeche diye gaye value se match hona chahiye.
+      Match nahi hua to file delete karke dobara download karein.
+    </p>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Expected SHA&#8209;256</h3>
+        <code class="block" id="shaBlock">—</code>
+        <p class="tiny">Ye checksum build ke waqt original signed file se nikala gaya hai.</p>
+      </div>
+      <div class="card">
+        <h3>Windows par check karne ka tarika</h3>
+        <pre class="code"><code>certutil -hashfile setup.exe SHA256</code></pre>
+        <p class="tiny">PowerShell: <code>Get-FileHash .\setup.exe -Algorithm SHA256</code></p>
+        <p class="tiny">Signature dekhne ke liye: file par right-click → <em>Properties</em> → <em>Digital Signatures</em>.</p>
+      </div>
+    </div>
+
+    <details class="card parts-card">
+      <summary>Individual parts (manual download)</summary>
+      <p class="tiny">Agar browser download fail ho jaaye to parts alag-alag download karke jodein.</p>
+      <ol class="parts-list" id="partsList"><li>loading…</li></ol>
+      <pre class="code"><code>copy /b setup.exe.part01+setup.exe.part02+setup.exe.part03 setup.exe</code></pre>
+    </details>
+  </section>
+
+  <!-- ───────────────────────── INSTALL ───────────────────────── -->
+  <section class="section" id="install">
+    <h2 class="section-title">2 &middot; Install kaise karein</h2>
+    <p class="section-sub">Windows 10 / 11 par (TallyPrime desktop software hai, browser me nahi chalta).</p>
+
+    <ol class="steps">
+      <li>
+        <h3>Download &amp; verify</h3>
+        <p>Upar wale button se <code>setup.exe</code> download karein aur checksum match karein.</p>
+      </li>
+      <li>
+        <h3>Run as administrator</h3>
+        <p><code>setup.exe</code> par right-click → <strong>Run as administrator</strong>. SmartScreen aaye to
+        <em>More info</em> → <em>Run anyway</em> (file signed hai: Tally Solutions Pvt Ltd).</p>
+      </li>
+      <li>
+        <h3>Wizard follow karein</h3>
+        <p>Install folder chunein (default <code>C:\TallyPrime</code>) aur install complete hone tak wait karein.</p>
+      </li>
+      <li>
+        <h3>TallyPrime kholein</h3>
+        <p>Pehli baar khulne par licence screen aayegi — neeche wala section padhein.</p>
+      </li>
+    </ol>
+  </section>
+
+  <!-- ───────────────────────── LICENCE ───────────────────────── -->
+  <section class="section" id="licence">
+    <h2 class="section-title">3 &middot; Licence — sach kya hai</h2>
+
+    <div class="callout">
+      <h3>Bina licence ke TallyPrime <em>Educational Mode</em> me chalta hai</h3>
+      <p>
+        Koi crack ya key nahi hoti. TallyPrime licence ke bina bhi khulta hai — wo
+        <strong>Educational Mode</strong> me chalta hai, aur usme ye limits hoti hain:
+      </p>
+      <ul class="ticks">
+        <li>Voucher sirf mahine ki <strong>1, 2 aur 31</strong> tarikh ko enter ho sakta hai</li>
+        <li>Print / print-preview band rehta hai</li>
+        <li>Connected services (GST upload, e-invoice, banking sync, Tally Cloud) band rehte hain</li>
+        <li>Data ko company me store karna, reports dekhna — ye sab chalta hai, time limit nahi hai</li>
+      </ul>
+      <p class="tiny">
+        Ye Tally Solutions ka official scheme hai, isliye ye kanooni aur safe hai.
+        Poora functionality (sab dates, printing, GST upload) ke liye Tally se
+        <strong>Silver / Gold licence</strong> lena padta hai — TallyPrime activation ke liye
+        licence key Tally Solutions (ya authorised partner) hi deta hai.
+      </p>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Educational Mode kyun choose karein</h3>
+        <ul class="ticks">
+          <li>Seekhne aur practice ke liye — free, unlimited time</li>
+          <li>Sirf 1, 2, 31 date ki limit hai (practice ke liye kaafi)</li>
+          <li>Genuine installer, genuine signature — koi risk nahi</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Licence lene ke liye</h3>
+        <ul class="ticks">
+          <li>Official site: <a href="https://tallysolutions.com/buy-tally/" target="_blank" rel="noopener">tallysolutions.com/buy-tally</a></li>
+          <li>Licence milne par: <em>F1 → Settings → License → Activate License</em></li>
+          <li>Ye mirror kabhi bhi licence key nahi bechta ya deta nahi</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── FAQ ───────────────────────── -->
+  <section class="section" id="faq">
+    <h2 class="section-title">FAQ</h2>
+
+    <details class="card faq-item">
+      <summary>Ye site Tally ki official site hai?</summary>
+      <p>Nahi. Ye ek download mirror hai. Installer original signed file hai, lekin ye page
+      Tally Solutions ka nahi hai. Official download: <a href="https://tallysolutions.com/download/" target="_blank" rel="noopener">tallysolutions.com/download</a>.</p>
+    </details>
+
+    <details class="card faq-item">
+      <summary>Cloudflare kaise kaam kar raha hai? Web me Tally chalta hai kya?</summary>
+      <p>Nahi, <code>TallyPrime</code> ek Windows desktop program hai — browser me nahi chalta.
+      Cloudflare Pages sirf download page aur installer ke parts serve karta hai, taaki file
+      reliably aur fast download ho.</p>
+    </details>
+
+    <details class="card faq-item">
+      <summary>Download 3 parts me kyun hai?</summary>
+      <p>Cloudflare Pages me ek file ka limit 25&nbsp;MiB hai, aur installer ~69&nbsp;MiB ka hai.
+      Isliye build usse 24&nbsp;MiB ke parts me todta hai; browser unhe jodta hai aur SHA&#8209;256
+      verify karke single <code>setup.exe</code> save karta hai.</p>
+    </details>
+
+    <details class="card faq-item">
+      <summary>File safe hai? Virus aayega?</summary>
+      <p>File Tally Solutions ke certificate se signed hai (DigiCert Trusted G4 Code Signing CA).
+      Signature valid hai aur file ka koi bhi byte modify nahi kiya gaya. Phir bhi apni taraf se
+      <em>Properties → Digital Signatures</em> aur checksum check karna best practice hai.</p>
+    </details>
+
+    <details class="card faq-item">
+      <summary>Mac / Linux par kaise chalayein?</summary>
+      <p>TallyPrime Windows-only hai. Mac par chalane ke liye Windows VM ya dual-boot chahiye.
+      Linux par Wine me kuch logo ne try kiya hai, but wo officially supported nahi hai.</p>
+    </details>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <p>
+    Download mirror for <strong>TallyPrime 7.2.1</strong> &middot; installer signature verified &middot;
+    Tally, TallyPrime and Tally Solutions are trademarks of Tally Solutions Pvt. Ltd.
+  </p>
+  <p class="tiny">Ye page Tally Solutions se affiliated nahi hai. Official source: <a href="https://tallysolutions.com/download/" target="_blank" rel="noopener">tallysolutions.com/download</a></p>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.wrangler/
+.DS_Store
+*.log
+
+# The installer itself is ~69 MiB. It is kept in the repo once (installer/setup.exe)
+# and split into parts at build time; the build output is not committed.

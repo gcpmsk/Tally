@@ -1,90 +1,70 @@
-# TallyPrime 7.2.1 — Download Hub
+# Bahi Khata — browser se accounting (login ke saath)
 
-A tiny static download site for the **genuine, digitally signed** TallyPrime installer
-(`Tally Setup 1.1.7.2.1`), built to run on **Cloudflare Pages**.
+Phone ya computer ke browser me login karke hisaab-kitaab. Kuch install nahi karna.
+Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 
-The site serves the installer as small parts (5 MiB each — under both the 25 MiB
-Pages limit and the 5 MiB Workers limit) and the browser joins them back into one
-`setup.exe`, verifying the SHA-256 against a manifest before saving.
+> Ye **TallyPrime nahi hai** aur Tally Solutions se juda nahi hai. TallyPrime Windows
+> ka desktop software hai; uska installer page `/pc` par hai.
 
-- **Installer**: `installer/setup.exe` — 72,449,288 bytes (69.09 MiB)
-- **SHA-256**: `3364f1086a1a313e812ccad1a05d68b892bd83b1ba1dd0bdf7eb182a2fcec559`
-- **Publisher**: Tally Solutions Pvt. Ltd.
-- **Authenticode**: valid — `DigiCert Trusted G4 Code Signing RSA4096 SHA384 2021 CA1`
+**Live:** <https://tally-oz8.pages.dev>
 
-> The file is unmodified. Only copied and split for hosting. See [PROVENANCE.md](docs/PROVENANCE.md).
+## Kya hai
 
-## Live site
+- Email + password se account aur login; har account ka data alag
+- Vouchers: Payment, Receipt, Contra, Journal, Sales, Purchase (F4–F9), edit aur delete
+- Ledgers (group + opening balance) aur ledger statement
+- Day Book, Trial Balance, Profit & Loss, Balance Sheet, Print / PDF
 
-**<https://tally-oz8.pages.dev>** — hosted on Cloudflare Pages, works from any phone
-browser (no PC needed to open or download). The repo is connected to the Cloudflare
-Pages project `tally`, so **every push to `main` deploys automatically**.
+**Abhi nahi hai:** GST / invoice, stock (inventory), Tally data import, password reset.
 
-## What's in the repo
+## Pehli baar setup (ek hi baar)
+
+Login ke liye D1 database jodna zaroori hai. Cloudflare dashboard me:
+
+1. **Storage & Databases → D1 → Create database**, naam `bahi-khata`
+2. **Workers & Pages → project → Settings → Bindings → Add → D1 database**
+3. Variable name `DB`, database `bahi-khata`, **Save** (environment: Production)
+4. **Deployments →** latest par **⋯ → Retry deployment**
+
+Tables apne aap ban jaati hain. Phir site kholein → **Naya account**.
+
+**Sirf aap hi use karein?** Apna account banane ke baad Settings → Variables and
+Secrets me `ALLOW_SIGNUP` = `0` jodein aur dobara deploy karein.
+
+Poora guide: [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md).
+
+## Code
 
 ```
-site/                          ← the page (index.html, styles.css, app.js)
-scripts/build.mjs              ← copies site/ → dist/, splits installer into parts, writes manifest
-scripts/serve.mjs              ← local preview server (npm run dev)
-installer/setup.exe            ← the original signed installer (untouched)
-dist/                          ← build output, not committed
-docs/CLOUDFLARE.md             ← step-by-step Cloudflare setup
-docs/PROVENANCE.md             ← how the file was verified
+site/index.html, app.js, app.css   web app (login, vouchers, reports)
+site/books.js                      accounting rules (browser + API dono)
+functions/api/[[path]].js          API: login, session, ledgers, vouchers
+site/pc.html, pc.js, styles.css    TallyPrime PC installer page (/pc)
+installer/setup.exe                original signed installer
+scripts/build.mjs                  site/ → dist/ (installer ko parts me todta hai)
+tests/                             accounting aur API tests
 ```
 
 ## Local
 
 ```bash
-npm run build     # site/ → dist/ + split installer
-npm run dev       # http://localhost:3000
+npm run dev        # http://localhost:3000, local D1 ke saath
+npm test           # accounting rules
+npm run test:api   # API (npm run dev chalu hona chahiye; sirf local par chalayein)
 ```
 
-## Deploy to Cloudflare Pages
+## Security
 
-Two ways — pick one, both are in [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md).
+- Password PBKDF2-SHA256 (salt + 100,000 rounds, Workers ki upper limit) se hash
+- Session cookie `HttpOnly`, `Secure`, `SameSite=Strict`, 7 din; database me sirf token ka hash
+- Galat password 8 baar → 15 minute block (ek IP + email)
+- Har query login user tak seemit; amounts paise me integer; Dr = Cr server par check
 
-**A. Git integration (recommended, auto-deploy on every push)**
+## PC installer (`/pc`)
 
-Cloudflare Dashboard → Workers & Pages → Create → Pages → **Connect to Git** →
-pick the repo → set:
+`Tally Setup 1.1.7.2.1`, 72,449,288 bytes, SHA-256
+`3364f1086a1a313e812ccad1a05d68b892bd83b1ba1dd0bdf7eb182a2fcec559`.
+Details: [PROVENANCE](docs/PROVENANCE.md) · [LICENCE](docs/LICENCE.md).
 
-| Setting | Value |
-| --- | --- |
-| Framework preset | `None` |
-| Build command | `node scripts/build.mjs` |
-| Build output directory | `dist` |
-| Node version | `20` (via `NODE_VERSION` env var) |
-
-**B. Deploy manually with wrangler**
-
-```bash
-npm run build
-npx wrangler pages deploy dist --project-name tally-download
-```
-
-Full walkthrough of both: [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md).
-
-## How the download works
-
-```
-dist/download/setup.exe.part01 … part14   5,242,880 bytes each; part14 4,291,848
-dist/installer-manifest.json            size + sha256 + per-part sha256
-```
-
-`app.js` fetches the parts one at a time, checks each part's size and hash,
-concatenates them, hashes the result with `crypto.subtle`, compares it to
-`manifest.sha256`, and only then triggers the browser's save dialog. A corrupt
-transfer fails the check instead of handing over a broken installer.
-
-## Licence
-
-The site never sells, generates, or supplies licence keys. TallyPrime runs
-without a licence only in **Educational Mode** (vouchers on the 1st, 2nd and 31st
-of the month; printing and connected services disabled). That is Tally's own
-official scheme — see [docs/LICENCE.md](docs/LICENCE.md).
-
-## Disclaimer
-
-This is an unofficial mirror. Tally, TallyPrime and Tally Solutions are
-trademarks of Tally Solutions Pvt. Ltd. Official download:
-<https://tallysolutions.com/download/>.
+This is an unofficial mirror. Tally and TallyPrime are trademarks of Tally
+Solutions Pvt. Ltd. Official download: <https://tallysolutions.com/download/>.

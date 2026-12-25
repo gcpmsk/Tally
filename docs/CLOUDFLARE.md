@@ -1,154 +1,66 @@
-# Cloudflare Pages — setup guide
+# Cloudflare setup — GitHub se live
 
-The site is 100% static, so **Cloudflare Pages** is a perfect fit: free, no server,
-global CDN. This guide covers the whole flow from zero to a live `*.pages.dev` URL.
-
----
-
-## Why the installer is split into parts
-
-Cloudflare Pages has a **hard limit of 25 MiB per file** (26,214,400 bytes), and
-Cloudflare Workers static assets cap at **5 MiB per file**. The Tally installer is
-69.09 MiB, so it cannot be uploaded as one file.
-
-The build therefore splits it into **5 MiB parts** (14 of them). That is under both
-limits, so the same build works on Pages and on Workers:
-
-| Part | Size |
-| --- | --- |
-| `setup.exe.part01` … `part13` | 5,242,880 bytes (5.0 MiB) each |
-| `setup.exe.part14` | 4,291,848 bytes (4.1 MiB) |
-
-The browser joins them back and verifies the SHA-256 before saving `setup.exe`.
-
----
-
-## Option A — Cloudflare Git integration (auto-deploy)
-
-**1. Push the repo** (already done if you can read this on GitHub).
-
-**2. Open the Cloudflare dashboard**
+## 1. GitHub repo jodna (agar pehle se juda nahi hai)
 
 <https://dash.cloudflare.com> → **Workers & Pages** → **Create** → **Pages** →
-**Connect to Git**.
-
-**3. Authorise GitHub and pick the repo**
-
-Select `gcpmsk/Tally`, branch `main`.
-
-**4. Build settings**
+**Connect to Git** → repo `gcpmsk/Tally`, branch `main`.
 
 | Field | Value |
 | --- | --- |
-| Project name | `tally-download` (or anything) |
 | Framework preset | `None` |
 | Build command | `node scripts/build.mjs` |
 | Build output directory | `dist` |
-| Root directory | *(leave empty)* |
+| Root directory | *(khaali)* |
+| Environment variable | `NODE_VERSION` = `20` |
 
-**5. Environment variable** (so the build uses a modern Node)
+Iske baad `main` par har push apne aap deploy hota hai. `functions/` folder ko
+Cloudflare khud API bana deta hai.
 
-| Variable | Value |
+## 2. Database (login ke liye)
+
+1. **Storage & Databases → D1 → Create database** → naam `bahi-khata`
+2. Pages project → **Settings → Bindings → Add → D1 database**
+3. **Variable name:** `DB` · **Database:** `bahi-khata` · **Save**
+4. **Deployments** → latest deployment par **⋯ → Retry deployment**
+
+SQL chalane ki zaroorat nahi — pehli request par tables ban jaati hain.
+
+## 3. Check
+
+- `https://<project>.pages.dev/api/me` → `{"user":null,"signupOpen":true}`
+- Site kholein → **Naya account** → ek voucher banayein → Logout → Login
+
+## Options
+
+| Variable | Kaam |
 | --- | --- |
-| `NODE_VERSION` | `20` |
+| `ALLOW_SIGNUP` = `0` | Naye account band (pehle apna account bana lein). Redeploy karein. |
 
-**6. Save and Deploy.** First build takes ~1 minute. You get
-`https://tally-download.pages.dev`.
+## Backup
 
-From then on, **every push to `main` redeploys automatically**.
+```bash
+npx wrangler d1 export bahi-khata --remote --output backup.sql
+```
 
-> No npm dependencies — the build is plain Node. No `npm install` step needed.
+Is file me saara data hota hai — ise GitHub par push na karein.
 
----
+## Problem aaye to
 
-## Option B — deploy manually from your computer (wrangler)
+| Dikkat | Hal |
+| --- | --- |
+| “Bas ek step baaki hai” screen | `DB` binding nahi judi, ya judne ke baad redeploy nahi hua. |
+| `/api/me` par 404 | Root directory khaali hona chahiye, taaki `functions/` mile. |
+| Login par *Error 1102* | Free plan ki CPU limit (10 ms) paar hui; password hashing bhaari kaam hai. Workers Paid plan se hal hota hai. |
+| Password bhool gaye | Abhi reset screen nahi hai. |
 
-**1. Create a Cloudflare API token**
-
-Cloudflare dashboard → **My Profile** → **API Tokens** → **Create Token** →
-custom token with permission **Cloudflare Pages: Edit**.
-
-**2. Log in with wrangler** (or export the token)
+## Haath se deploy (optional)
 
 ```bash
 npx wrangler login
-# or, non-interactive:
-export CLOUDFLARE_API_TOKEN=...    # the token from step 1
-export CLOUDFLARE_ACCOUNT_ID=...   # Workers & Pages → right sidebar → Account ID
+npm run deploy
 ```
 
-**3. Create the project once** (skip on later deploys)
+## PC installer parts
 
-```bash
-npx wrangler pages project create tally-download \
-  --production-branch main --compatibility-date 2024-01-01
-```
-
-**4. Build and deploy**
-
-```bash
-npm run build
-npx wrangler pages deploy dist --project-name tally-download
-```
-
-A GitHub Actions workflow is intentionally not included: pushing `.github/workflows/`
-requires a token with the `workflows` permission, which the repo's current token
-does not have. The Cloudflare Git integration (Option A) gives you auto-deploy
-without needing that.
-
----
-
-## Option C — deploy manually from your computer
-
-```bash
-npm run build
-npx wrangler pages deploy dist --project-name tally-download
-```
-
-`wrangler` asks you to log in the first time (`npx wrangler login`).
-
----
-
-## After deploying — check list
-
-1. `https://<project>.pages.dev/` loads the page.
-2. `https://<project>.pages.dev/installer-manifest.json` returns the manifest
-   (it lists `size: 72449288` and the SHA-256).
-3. `https://<project>.pages.dev/download/setup.exe.part01` downloads (5 MiB).
-4. Click **Download setup.exe** on the page — the progress bar fills, and you get
-   “✓ SHA-256 verified”.
-
-If step 3 returns 404, the build output directory was probably set wrong — it must
-be `dist`, and the build command must have run.
-
----
-
-## Custom domain (optional)
-
-Cloudflare dashboard → your Pages project → **Custom domains** → **Set up a
-custom domain**. The domain must already be on Cloudflare DNS. HTTPS is automatic.
-
----
-
-## Limits to keep in mind
-
-| Limit | Value |
-| --- | --- |
-| Max file size per asset | 25 MiB on Pages / 5 MiB on Workers — hence the 5 MiB parts |
-| Files per deployment | 20,000 |
-| Free builds per month | 500 |
-| Bandwidth | unlimited |
-
-If you ever want a **single** `setup.exe` download link instead of parts,
-put the file in an **R2 bucket** (Cloudflare's object storage, no 25 MiB limit) and
-link to it from the page. That is optional — the current setup works on the free plan.
-
----
-
-## Troubleshooting
-
-| Symptom | Fix |
-| --- | --- |
-| Deploy fails with “asset exceeds 25 MiB” | The build was run with `COPY_DIRECT=1`, which copies the full 69 MiB `setup.exe` into `dist/`. Don't set that variable on Cloudflare. |
-| Build command fails | Set `NODE_VERSION=20`, and make sure the command is `node scripts/build.mjs` with root directory empty. |
-| Page loads but download button says “Manifest load nahi hua” | `installer-manifest.json` is missing — the build didn't run. Check the deploy log. |
+Pages ek file me 25 MiB tak leta hai, isliye build ~69 MiB installer ko 5 MiB ke
+14 parts me todta hai. `/pc` page browser me unhe jodkar SHA-256 check karta hai.

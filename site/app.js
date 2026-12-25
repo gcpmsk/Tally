@@ -1,222 +1,896 @@
 /**
- * Download + reassemble the installer in the browser.
- *
- * Cloudflare caps asset sizes (25 MiB on Pages, 5 MiB on Workers), so the
- * ~69 MiB installer is served as small parts. We fetch the parts, join them in
- * order, check the SHA-256 against the manifest, and only then hand the blob to
- * the browser as `setup.exe`.
+ * Bahi Khata web app: login, vouchers, ledgers and reports.
+ * All user text goes into the page through h(), never through innerHTML.
  */
+import {
+  GROUPS,
+  VOUCHER_TYPES,
+  balanceSheet,
+  balances,
+  formatDrCr,
+  formatMoney,
+  profitAndLoss,
+  toPaise,
+  trialBalance,
+} from './books.js';
 
-const $ = (id) => document.getElementById(id);
+const root = document.getElementById('root');
+const toastBox = document.getElementById('toast');
 
-const ui = {
-  btn: $('downloadBtn'),
-  btnLabel: document.querySelector('#downloadBtn .btn-label'),
-  btnSub: $('btnSub'),
-  progress: $('progress'),
-  fill: $('progressFill'),
-  pct: $('progressText'),
-  bytes: $('progressBytes'),
-  status: $('status'),
-  shaValue: $('shaValue'),
-  shaBlock: $('shaBlock'),
-  partsList: $('partsList'),
-  factSize: $('factSize'),
-  factVersion: $('factVersion'),
-  factRelease: $('factRelease'),
-  fileName: $('fileName'),
-  copySha: $('copySha'),
-  verifyPill: $('verifyPill'),
+const state = {
+  user: null,
+  signupOpen: true,
+  ledgers: [],
+  vouchers: [],
+  draft: null,
+  filters: { from: '', to: '', type: '' },
 };
-
-let manifest = null;
 
 /* ── helpers ─────────────────────────────────────────────── */
 
-const mb = (n) => `${(n / 1048576).toFixed(1)} MB`;
-
-function setStatus(text, kind = '') {
-  ui.status.textContent = text;
-  ui.status.className = `status${kind ? ` ${kind}` : ''}`;
-}
-
-function setProgress(done, total) {
-  const pct = total ? Math.min(100, (done / total) * 100) : 0;
-  ui.fill.style.width = `${pct}%`;
-  ui.pct.textContent = `${pct.toFixed(0)}%`;
-  ui.bytes.textContent = `${mb(done)} / ${mb(total)}`;
-}
-
-function hex(buffer) {
-  return [...new Uint8Array(buffer)]
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-/** Constant-time-ish string compare (not security critical, just tidy). */
-function sameHash(a, b) {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
-/* ── manifest wiring ─────────────────────────────────────── */
-
-async function loadManifest() {
-  const res = await fetch('installer-manifest.json', { cache: 'no-store' });
-  if (!res.ok) throw new Error(`manifest ${res.status}`);
-  manifest = await res.json();
-
-  ui.fileName.textContent = manifest.fileName;
-  ui.factVersion.textContent = manifest.version;
-  ui.factRelease.textContent = manifest.releaseLine;
-  ui.factSize.textContent = `${mb(manifest.size)} · ${manifest.parts.length} parts`;
-  ui.shaValue.textContent = manifest.sha256;
-  ui.shaBlock.textContent = manifest.sha256;
-  ui.btnSub.textContent = `${mb(manifest.size)} · ${manifest.parts.length} parts · SHA-256 verified`;
-  ui.btnLabel.textContent = `Download ${manifest.fileName}`;
-
-  ui.partsList.innerHTML = manifest.parts
-    .map(
-      (p, i) =>
-        `<li><a href="${p.file}" download>setup.exe.part${String(i + 1).padStart(2, '0')}</a> ` +
-        `<span class="size">${mb(p.size)} · sha256 ${p.sha256.slice(0, 16)}…</span></li>`,
-    )
-    .join('');
-
-  ui.btn.disabled = false;
-  setStatus('Ready. Download button dabayein — parts jodkar ek setup.exe ban jaayegi.');
-}
-
-/* ── the download ────────────────────────────────────────── */
-
-async function fetchPart(url, onProgress) {
-  const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`);
-
-  const total = Number(res.headers.get('content-length')) || 0;
-
-  if (!res.body || !total) {
-    // Fallback: no streaming support, read it whole.
-    const buf = new Uint8Array(await res.arrayBuffer());
-    onProgress(buf.byteLength);
-    return buf;
+function h(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  const { value, ...rest } = attrs;
+  for (const [key, val] of Object.entries(rest)) {
+    if (val == null || val === false) continue;
+    if (key.startsWith('on')) node.addEventListener(key.slice(2), val);
+    else if (key === 'class') node.className = val;
+    else node.setAttribute(key, val === true ? '' : val);
   }
-
-  const reader = res.body.getReader();
-  const out = new Uint8Array(total);
-  let offset = 0;
-
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    out.set(value, offset);
-    offset += value.byteLength;
-    onProgress(offset);
-  }
-  return offset === total ? out : out.subarray(0, offset);
+  node.append(...children.flat(Infinity).filter((c) => c != null && c !== false));
+  if (value !== undefined) node.value = value; // after children, so <select> works
+  return node;
 }
 
-async function download() {
-  if (!manifest || ui.btn.disabled) return;
+const pad = (n) => String(n).padStart(2, '0');
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+/** Start of the Indian financial year (1 April) that contains today. */
+const fyStart = () => {
+  const [year, month] = today().split('-').map(Number);
+  return `${month >= 4 ? year : year - 1}-04-01`;
+};
+const showDate = (iso) => iso.split('-').reverse().join('-');
+const rupees = (paise) => `₹ ${formatMoney(paise)}`;
+const ledgerById = (id) => state.ledgers.find((l) => l.id === id);
+const ledgerName = (id) => ledgerById(id)?.name ?? '?';
 
-  ui.btn.disabled = true;
-  ui.progress.hidden = false;
-  ui.btnLabel.textContent = 'Downloading…';
-  setStatus('Parts download ho rahe hain…');
-  setProgress(0, manifest.size);
+let toastTimer;
+function toast(message, kind = 'ok') {
+  clearTimeout(toastTimer);
+  toastBox.textContent = message;
+  toastBox.className = `toast ${kind}`;
+  toastBox.hidden = false;
+  toastTimer = setTimeout(() => (toastBox.hidden = true), 4000);
+}
 
-  const chunks = [];
-  let done = 0;
-
+async function api(method, path, body) {
+  let res;
   try {
-    for (let i = 0; i < manifest.parts.length; i += 1) {
-      const part = manifest.parts[i];
-      ui.btnSub.textContent = `Part ${i + 1} of ${manifest.parts.length}`;
-      const base = done;
-
-      const bytes = await fetchPart(part.file, (loaded) => setProgress(base + loaded, manifest.size));
-
-      // Verify each part as it lands, so a corrupt transfer is caught early.
-      if (bytes.byteLength !== part.size) {
-        throw new Error(`Part ${i + 1}: expected ${part.size} bytes, got ${bytes.byteLength}`);
-      }
-      chunks.push(bytes);
-      done += bytes.byteLength;
-      setProgress(done, manifest.size);
-    }
-
-    ui.btnLabel.textContent = 'Verifying SHA-256…';
-    setStatus('SHA-256 check ho raha hai…');
-
-    const all = new Uint8Array(done);
-    let offset = 0;
-    for (const c of chunks) {
-      all.set(c, offset);
-      offset += c.byteLength;
-    }
-
-    if (done !== manifest.size) {
-      throw new Error(`Total size mismatch: ${done} ≠ ${manifest.size}`);
-    }
-
-    const digest = hex(await crypto.subtle.digest('SHA-256', all));
-
-    if (!sameHash(digest, manifest.sha256)) {
-      ui.verifyPill.textContent = 'checksum failed';
-      ui.verifyPill.className = 'pill pill-bad';
-      throw new Error(`SHA-256 mismatch — file delete kar dein aur dobara try karein.\n${digest}`);
-    }
-
-    // Save it
-    const blob = new Blob([all], { type: 'application/vnd.microsoft.portable-executable' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = manifest.fileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
-
-    setProgress(manifest.size, manifest.size);
-    setStatus(`✓ SHA-256 verified. ${manifest.fileName} save ho gaya — ab usse run karein (Run as administrator).`, 'ok');
-    ui.btnLabel.textContent = `Download ${manifest.fileName} again`;
-    ui.btnSub.textContent = `Verified · sha256 ${digest.slice(0, 16)}…`;
-    ui.btn.disabled = false;
-  } catch (err) {
-    console.error(err);
-    setStatus(`✗ ${err.message}`, 'bad');
-    ui.btnLabel.textContent = 'Retry download';
-    ui.btnSub.textContent = 'Kuch fail hua — dobara try karein';
-    ui.btn.disabled = false;
-  }
-}
-
-/* ── copy checksum ───────────────────────────────────────── */
-
-ui.copySha.addEventListener('click', async () => {
-  if (!manifest) return;
-  try {
-    await navigator.clipboard.writeText(manifest.sha256);
-    ui.copySha.textContent = 'Copied';
-    setTimeout(() => (ui.copySha.textContent = 'Copy'), 1500);
+    res = await fetch(`/api/${path}`, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
   } catch {
-    ui.copySha.textContent = 'Copy failed';
+    throw new Error('Server se connection nahi hua. Internet check karein.');
   }
+  const data = await res.json().catch(() => null);
+  if (res.ok && data) return data;
+
+  if (res.status === 401 && state.user) {
+    signedOut();
+    renderAuth('login', 'Session khatam ho gaya. Dobara login karein.');
+  }
+  const err = new Error(data?.error || `Server error (HTTP ${res.status})`);
+  err.code = data?.code;
+  throw err;
+}
+
+/** Run an action, show its error as a toast, and block double clicks. */
+async function run(button, action) {
+  if (button) button.disabled = true;
+  try {
+    await action();
+  } catch (err) {
+    toast(err.message, 'bad');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function loadBooks() {
+  const data = await api('GET', 'books');
+  state.ledgers = data.ledgers;
+  state.vouchers = data.vouchers;
+}
+
+function signedOut() {
+  Object.assign(state, { user: null, ledgers: [], vouchers: [], draft: null });
+  state.filters = { from: '', to: '', type: '' };
+}
+
+/* ── login / signup ──────────────────────────────────────── */
+
+function field(label, attrs) {
+  return h('label', { class: 'field' }, h('span', {}, label), h('input', attrs));
+}
+
+function renderAuth(mode = 'login', message = '') {
+  const isSignup = mode === 'signup' && state.signupOpen;
+  const error = h('p', { class: 'error', role: 'alert' }, message);
+  const submit = h('button', { class: 'btn primary wide', type: 'submit' }, isSignup ? 'Account banayein' : 'Login');
+
+  const form = h(
+    'form',
+    {
+      onsubmit: async (event) => {
+        event.preventDefault();
+        const values = Object.fromEntries(new FormData(form));
+        submit.disabled = true;
+        error.textContent = '';
+        try {
+          const { user } = await api('POST', isSignup ? 'signup' : 'login', values);
+          state.user = user;
+          await loadBooks();
+          location.hash = '#home';
+          render();
+        } catch (err) {
+          error.textContent = err.message;
+          submit.disabled = false;
+        }
+      },
+    },
+    isSignup && field('Company ka naam', { name: 'company', required: true, maxlength: 80, autocomplete: 'organization' }),
+    field('Email', { name: 'email', type: 'email', required: true, maxlength: 120, autocomplete: 'username' }),
+    field(isSignup ? 'Password (kam se kam 8 akshar)' : 'Password', {
+      name: 'password',
+      type: 'password',
+      required: true,
+      minlength: isSignup ? 8 : null,
+      maxlength: 128,
+      autocomplete: isSignup ? 'new-password' : 'current-password',
+    }),
+    error,
+    submit,
+  );
+
+  const tab = (name, label) =>
+    h(
+      'button',
+      { type: 'button', class: `tab${(name === 'signup') === isSignup ? ' active' : ''}`, onclick: () => renderAuth(name) },
+      label,
+    );
+
+  root.replaceChildren(
+    h(
+      'main',
+      { class: 'auth' },
+      h('div', { class: 'logo' }, 'B'),
+      h('h1', {}, 'Bahi Khata'),
+      h('p', { class: 'muted' }, 'Browser se accounting — phone ya computer, kuch install nahi karna.'),
+      h('div', { class: 'card' }, h('div', { class: 'tabs' }, tab('login', 'Login'), state.signupOpen && tab('signup', 'Naya account')), form),
+      h('p', { class: 'muted small' }, 'Ye Tally Solutions ka product ya TallyPrime nahi hai. ', h('a', { href: 'pc.html' }, 'TallyPrime PC installer →')),
+    ),
+  );
+}
+
+function renderNoDatabase() {
+  root.replaceChildren(
+    h(
+      'main',
+      { class: 'auth' },
+      h('div', { class: 'logo' }, 'B'),
+      h('h1', {}, 'Bas ek step baaki hai'),
+      h(
+        'div',
+        { class: 'card left' },
+        h('p', {}, 'Website live hai, lekin login ke liye database (Cloudflare D1) abhi juda nahi hai. Cloudflare dashboard me:'),
+        h(
+          'ol',
+          {},
+          h('li', {}, 'Storage & Databases → D1 → Create database. Naam: bahi-khata'),
+          h('li', {}, 'Workers & Pages → apna project → Settings → Bindings → Add → D1 database'),
+          h('li', {}, 'Variable name: DB (bade akshar me), Database: bahi-khata → Save'),
+          h('li', {}, 'Deployments → sabse upar wale par ⋯ → Retry deployment'),
+        ),
+        h('button', { class: 'btn primary wide', onclick: () => location.reload() }, 'Ho gaya — dobara check karein'),
+      ),
+      h('p', { class: 'muted small' }, h('a', { href: 'pc.html' }, 'TallyPrime PC installer →')),
+    ),
+  );
+}
+
+/* ── shared pieces ───────────────────────────────────────── */
+
+function table(headers, rows, { empty = 'Abhi kuch nahi hai.', foot } = {}) {
+  const cell = (tag, c, i) => h(tag, { class: headers[i]?.num ? 'num' : null }, c);
+  const line = (tag, cells) => h('tr', {}, cells.map((c, i) => cell(tag, c, i)));
+  return h(
+    'div',
+    { class: 'table-wrap' },
+    h(
+      'table',
+      {},
+      h('thead', {}, line('th', headers.map((x) => x.label))),
+      h(
+        'tbody',
+        {},
+        rows.length ? rows.map((r) => line('td', r)) : h('tr', {}, h('td', { class: 'empty', colspan: headers.length }, empty)),
+      ),
+      foot && h('tfoot', {}, foot.map((r) => line('td', r))),
+    ),
+  );
+}
+
+const col = (label) => ({ label });
+const num = (label) => ({ label, num: true });
+
+function dateFilter(label, key, value) {
+  return h(
+    'label',
+    { class: 'field inline' },
+    h('span', {}, label),
+    h('input', {
+      type: 'date',
+      value,
+      onchange: (e) => {
+        state.filters[key] = e.target.value;
+        render();
+      },
+    }),
+  );
+}
+
+function voucherParticulars(v) {
+  const names = (sign) => v.entries.filter((e) => Math.sign(e.amount) === sign).map((e) => ledgerName(e.ledgerId)).join(', ');
+  return h('div', {}, h('div', {}, `Dr ${names(1)}`), h('div', {}, `Cr ${names(-1)}`), v.narration && h('div', { class: 'muted small' }, v.narration));
+}
+
+const voucherTotal = (v) => v.entries.reduce((total, e) => total + Math.max(e.amount, 0), 0);
+
+function voucherRows(vouchers) {
+  return vouchers.map((v) => [
+    showDate(v.date),
+    h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.number}`),
+    voucherParticulars(v),
+    rupees(voucherTotal(v)),
+  ]);
+}
+
+const voucherHeaders = [col('Tarikh'), col('Voucher'), col('Particulars'), num('Amount')];
+
+/* ── home ────────────────────────────────────────────────── */
+
+function viewHome() {
+  const from = state.vouchers.some((v) => v.date < fyStart()) ? fyStart() : '';
+  const bal = balances(state.ledgers, state.vouchers);
+  const groupTotal = (...groups) =>
+    state.ledgers.filter((l) => groups.includes(l.group)).reduce((t, l) => t + bal.get(l.id).closing, 0);
+  const period = balances(state.ledgers, state.vouchers, { from });
+  const periodTotal = (group) =>
+    state.ledgers
+      .filter((l) => l.group === group)
+      .reduce((t, l) => t + (from ? period.get(l.id).debit - period.get(l.id).credit : period.get(l.id).closing), 0);
+  const { netProfit } = profitAndLoss(state.ledgers, state.vouchers, { from });
+
+  const stat = (label, value) => h('div', { class: 'card stat' }, h('span', { class: 'muted' }, label), h('strong', {}, value));
+
+  return [
+    h(
+      'div',
+      { class: 'stats' },
+      stat('Cash + Bank', formatDrCr(groupTotal('Cash-in-Hand', 'Bank Accounts'))),
+      stat('Sales', rupees(-periodTotal('Sales Accounts'))),
+      stat('Purchase', rupees(periodTotal('Purchase Accounts'))),
+      stat(netProfit < 0 ? 'Net Loss' : 'Net Profit', rupees(Math.abs(netProfit))),
+      stat('Lene hain (Debtors)', formatDrCr(groupTotal('Sundry Debtors'))),
+      stat('Dene hain (Creditors)', formatDrCr(groupTotal('Sundry Creditors'))),
+    ),
+    h('h2', {}, 'Nayi entry'),
+    h(
+      'div',
+      { class: 'quick' },
+      VOUCHER_TYPES.map((type) => h('button', { class: 'btn', onclick: () => newVoucher(type) }, type)),
+    ),
+    h('h2', {}, 'Haal ke vouchers'),
+    table(voucherHeaders, voucherRows(state.vouchers.slice(-8).reverse()), { empty: 'Pehla voucher upar se banayein.' }),
+  ];
+}
+
+/* ── voucher entry ───────────────────────────────────────── */
+
+const HINTS = {
+  Payment: 'Dr = kharcha ya jisko paisa diya · Cr = Cash / Bank',
+  Receipt: 'Dr = Cash / Bank · Cr = jisse paisa mila',
+  Contra: 'Cash aur Bank ke beech transfer',
+  Journal: 'Adjustment entry (bina cash / bank)',
+  Sales: 'Dr = Customer ya Cash · Cr = Sales',
+  Purchase: 'Dr = Purchase · Cr = Supplier ya Cash',
+};
+
+const SHORTCUTS = { F4: 'Contra', F5: 'Payment', F6: 'Receipt', F7: 'Journal', F8: 'Sales', F9: 'Purchase' };
+
+function freshDraft(type, date = today()) {
+  const first = (group) => state.ledgers.find((l) => l.group === group)?.id ?? '';
+  const cash = first('Cash-in-Hand');
+  const [dr, cr] = {
+    Payment: ['', cash],
+    Receipt: [cash, ''],
+    Contra: ['', cash],
+    Journal: ['', ''],
+    Sales: [cash, first('Sales Accounts')],
+    Purchase: [first('Purchase Accounts'), cash],
+  }[type];
+  return {
+    id: null,
+    type,
+    date,
+    narration: '',
+    lines: [
+      { side: 'Dr', ledgerId: dr, amount: '' },
+      { side: 'Cr', ledgerId: cr, amount: '' },
+    ],
+  };
+}
+
+function newVoucher(type) {
+  state.draft = freshDraft(type, state.draft?.date);
+  if (location.hash === '#voucher') render();
+  else location.hash = '#voucher';
+}
+
+function draftFrom(voucher) {
+  return {
+    id: voucher.id,
+    number: voucher.number,
+    type: voucher.type,
+    date: voucher.date,
+    narration: voucher.narration,
+    lines: voucher.entries.map((e) => ({
+      side: e.amount > 0 ? 'Dr' : 'Cr',
+      ledgerId: e.ledgerId,
+      amount: (Math.abs(e.amount) / 100).toFixed(2),
+    })),
+  };
+}
+
+const signed = (line) => (toPaise(line.amount) ?? 0) * (line.side === 'Dr' ? 1 : -1);
+
+function viewVoucher(id) {
+  if (id) {
+    const voucher = state.vouchers.find((v) => v.id === id);
+    if (!voucher) return [h('p', {}, 'Voucher nahi mila.')];
+    if (state.draft?.id !== id) state.draft = draftFrom(voucher);
+  } else if (!state.draft || state.draft.id) {
+    state.draft = freshDraft('Payment');
+  }
+  const draft = state.draft;
+
+  const totals = h('p', { class: 'totals' });
+  const updateTotals = () => {
+    const dr = draft.lines.reduce((t, l) => t + Math.max(signed(l), 0), 0);
+    const cr = draft.lines.reduce((t, l) => t - Math.min(signed(l), 0), 0);
+    totals.textContent = `Dr ${rupees(dr)}  ·  Cr ${rupees(cr)}${dr === cr ? '' : `  ·  Farak ${rupees(Math.abs(dr - cr))}`}`;
+    totals.className = `totals${dr === cr && dr > 0 ? ' ok' : ''}`;
+  };
+
+  const options = () => [
+    h('option', { value: '' }, '— ledger chunein —'),
+    ...state.ledgers.map((l) => h('option', { value: l.id }, l.name)),
+  ];
+
+  const lineRow = (line, index) => {
+    const amount = h('input', {
+      class: 'amount',
+      inputmode: 'decimal',
+      placeholder: 'Amount',
+      'aria-label': `Line ${index + 1} amount`,
+      value: line.amount,
+      oninput: (e) => {
+        line.amount = e.target.value;
+        updateTotals();
+      },
+      // Like Tally: an empty box is filled with the balancing amount.
+      onfocus: (e) => {
+        if (line.amount) return;
+        const others = draft.lines.reduce((t, l) => t + signed(l), 0);
+        const need = line.side === 'Dr' ? -others : others;
+        if (need <= 0) return;
+        line.amount = e.target.value = (need / 100).toFixed(2);
+        e.target.select();
+        updateTotals();
+      },
+    });
+    return h(
+      'div',
+      { class: 'line' },
+      h(
+        'select',
+        {
+          'aria-label': `Line ${index + 1} Dr ya Cr`,
+          value: line.side,
+          onchange: (e) => {
+            line.side = e.target.value;
+            updateTotals();
+          },
+        },
+        h('option', { value: 'Dr' }, 'Dr'),
+        h('option', { value: 'Cr' }, 'Cr'),
+      ),
+      h('select', { class: 'ledger', 'aria-label': `Line ${index + 1} ledger`, value: line.ledgerId, onchange: (e) => (line.ledgerId = e.target.value) }, options()),
+      amount,
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn icon',
+          title: 'Line hatayein',
+          disabled: draft.lines.length <= 2,
+          onclick: () => {
+            draft.lines.splice(index, 1);
+            render();
+          },
+        },
+        '×',
+      ),
+    );
+  };
+
+  const save = h('button', { class: 'btn primary', type: 'submit' }, draft.id ? 'Badlav save karein' : 'Save voucher');
+
+  const form = h(
+    'form',
+    {
+      class: 'card',
+      onsubmit: (event) => {
+        event.preventDefault();
+        run(save, async () => {
+          const used = draft.lines.filter((l) => l.ledgerId || l.amount);
+          // Only one amount left blank: fill it with whatever balances the voucher.
+          const blank = used.filter((l) => !l.amount);
+          if (blank.length === 1) {
+            const need = -used.reduce((t, l) => t + signed(l), 0) * (blank[0].side === 'Dr' ? 1 : -1);
+            if (need > 0) blank[0].amount = (need / 100).toFixed(2);
+          }
+          if (used.some((l) => !l.ledgerId)) throw new Error('Har line me ledger chunein.');
+          if (used.some((l) => !toPaise(l.amount))) throw new Error('Har line me sahi amount daalein.');
+          if (used.length < 2) throw new Error('Kam se kam ek Dr aur ek Cr line chahiye.');
+          if (used.reduce((t, l) => t + signed(l), 0) !== 0) throw new Error('Debit aur Credit barabar hone chahiye.');
+
+          const body = {
+            type: draft.type,
+            date: draft.date,
+            narration: draft.narration,
+            entries: used.map((l) => ({ ledgerId: l.ledgerId, amount: signed(l) })),
+          };
+          await api(draft.id ? 'PUT' : 'POST', draft.id ? `vouchers/${draft.id}` : 'vouchers', body);
+          await loadBooks();
+          toast(`${draft.type} voucher save ho gaya.`);
+          if (draft.id) {
+            state.draft = null;
+            location.hash = '#daybook';
+          } else {
+            state.draft = freshDraft(draft.type, draft.date);
+            render();
+          }
+        });
+      },
+    },
+    h(
+      'label',
+      { class: 'field inline' },
+      h('span', {}, 'Tarikh'),
+      h('input', { type: 'date', required: true, value: draft.date, onchange: (e) => (draft.date = e.target.value) }),
+    ),
+    h('p', { class: 'muted small' }, HINTS[draft.type]),
+    draft.lines.map(lineRow),
+    h(
+      'div',
+      { class: 'row' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn small',
+          onclick: () => {
+            draft.lines.push({ side: 'Dr', ledgerId: '', amount: '' });
+            render();
+          },
+        },
+        '+ Line',
+      ),
+      h('button', { type: 'button', class: 'btn small', onclick: () => ledgerDialog() }, '+ Naya ledger'),
+    ),
+    totals,
+    h(
+      'label',
+      { class: 'field' },
+      h('span', {}, 'Narration'),
+      h('input', { maxlength: 500, value: draft.narration, oninput: (e) => (draft.narration = e.target.value) }),
+    ),
+    h('div', { class: 'row' }, save, draft.id && deleteVoucherButton(draft)),
+  );
+  updateTotals();
+
+  const tabs = Object.entries(SHORTCUTS).map(([key, type]) =>
+    h(
+      'button',
+      {
+        type: 'button',
+        class: `tab${draft.type === type ? ' active' : ''}`,
+        onclick: () => switchType(type),
+      },
+      type,
+      h('kbd', {}, key),
+    ),
+  );
+
+  return [
+    h('h2', {}, draft.id ? `${draft.type} #${draft.number} badlein` : 'Voucher entry'),
+    !draft.id && h('div', { class: 'tabs' }, tabs),
+    form,
+  ];
+}
+
+function switchType(type) {
+  const draft = state.draft;
+  const untouched = !draft || draft.lines.every((l) => !l.amount);
+  if (untouched) state.draft = { ...freshDraft(type, draft?.date), narration: draft?.narration ?? '' };
+  else draft.type = type;
+  render();
+}
+
+function deleteVoucherButton(voucher) {
+  const button = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn danger',
+      onclick: () => {
+        if (!confirm(`${voucher.type} #${voucher.number} delete karein?`)) return;
+        run(button, async () => {
+          await api('DELETE', `vouchers/${voucher.id}`);
+          await loadBooks();
+          state.draft = null;
+          toast('Voucher delete ho gaya.');
+          location.hash = '#daybook';
+        });
+      },
+    },
+    'Delete',
+  );
+  return button;
+}
+
+/* ── day book ────────────────────────────────────────────── */
+
+function viewDayBook() {
+  const { from, to, type } = state.filters;
+  const list = state.vouchers.filter(
+    (v) => (!from || v.date >= from) && (!to || v.date <= to) && (!type || v.type === type),
+  );
+  return [
+    h('h2', {}, 'Day Book'),
+    h(
+      'div',
+      { class: 'filters' },
+      dateFilter('Se', 'from', from),
+      dateFilter('Tak', 'to', to),
+      h(
+        'label',
+        { class: 'field inline' },
+        h('span', {}, 'Type'),
+        h(
+          'select',
+          {
+            value: type,
+            onchange: (e) => {
+              state.filters.type = e.target.value;
+              render();
+            },
+          },
+          h('option', { value: '' }, 'Sab'),
+          VOUCHER_TYPES.map((t) => h('option', { value: t }, t)),
+        ),
+      ),
+      printButton(),
+    ),
+    table(voucherHeaders, voucherRows([...list].reverse()), {
+      foot: [['', '', 'Total', rupees(list.reduce((t, v) => t + voucherTotal(v), 0))]],
+    }),
+  ];
+}
+
+const printButton = () => h('button', { class: 'btn small', onclick: () => window.print() }, 'Print / PDF');
+
+/* ── ledgers ─────────────────────────────────────────────── */
+
+function ledgerDialog(ledger) {
+  const opening = ledger?.opening ?? 0;
+  const save = h('button', { class: 'btn primary', type: 'submit' }, 'Save');
+  const error = h('p', { class: 'error', role: 'alert' });
+  const dialog = h('dialog', { onclose: () => dialog.remove() });
+
+  const form = h(
+    'form',
+    {
+      onsubmit: async (event) => {
+        event.preventDefault();
+        const data = new FormData(form);
+        const amount = toPaise(data.get('opening') || '0');
+        if (amount === null) {
+          error.textContent = 'Opening balance me sirf number daalein.';
+          return;
+        }
+        const body = {
+          name: data.get('name'),
+          group: data.get('group'),
+          opening: data.get('side') === 'Cr' ? -amount || 0 : amount,
+        };
+        save.disabled = true;
+        try {
+          await api(ledger ? 'PUT' : 'POST', ledger ? `ledgers/${ledger.id}` : 'ledgers', body);
+          await loadBooks();
+          dialog.close();
+          toast('Ledger save ho gaya.');
+          render();
+        } catch (err) {
+          error.textContent = err.message;
+          save.disabled = false;
+        }
+      },
+    },
+    h('h3', {}, ledger ? 'Ledger badlein' : 'Naya ledger'),
+    field('Naam', { name: 'name', required: true, maxlength: 80, value: ledger?.name ?? '' }),
+    h(
+      'label',
+      { class: 'field' },
+      h('span', {}, 'Group'),
+      h('select', { name: 'group', value: ledger?.group ?? 'Sundry Debtors' }, Object.keys(GROUPS).map((g) => h('option', { value: g }, g))),
+    ),
+    h(
+      'div',
+      { class: 'row' },
+      field('Opening balance', { name: 'opening', inputmode: 'decimal', value: opening ? (Math.abs(opening) / 100).toFixed(2) : '' }),
+      h(
+        'label',
+        { class: 'field' },
+        h('span', {}, 'Dr / Cr'),
+        h('select', { name: 'side', value: opening < 0 ? 'Cr' : 'Dr' }, h('option', { value: 'Dr' }, 'Dr'), h('option', { value: 'Cr' }, 'Cr')),
+      ),
+    ),
+    error,
+    h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Cancel')),
+  );
+
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function viewLedgers() {
+  const bal = balances(state.ledgers, state.vouchers);
+  const rows = state.ledgers.map((ledger) => {
+    const remove = h(
+      'button',
+      {
+        class: 'btn small danger',
+        onclick: () => {
+          if (!confirm(`Ledger "${ledger.name}" delete karein?`)) return;
+          run(remove, async () => {
+            await api('DELETE', `ledgers/${ledger.id}`);
+            await loadBooks();
+            toast('Ledger delete ho gaya.');
+            render();
+          });
+        },
+      },
+      'Delete',
+    );
+    return [
+      h('a', { href: `#ledger/${ledger.id}` }, ledger.name),
+      ledger.group,
+      formatDrCr(bal.get(ledger.id).closing),
+      h('div', { class: 'row end' }, h('button', { class: 'btn small', onclick: () => ledgerDialog(ledger) }, 'Edit'), remove),
+    ];
+  });
+  return [
+    h('div', { class: 'row between' }, h('h2', {}, 'Ledgers'), h('button', { class: 'btn primary', onclick: () => ledgerDialog() }, '+ Naya ledger')),
+    table([col('Naam'), col('Group'), num('Balance'), num('')], rows),
+  ];
+}
+
+function viewStatement(id) {
+  const ledger = ledgerById(id);
+  if (!ledger) return [h('p', {}, 'Ledger nahi mila.')];
+  const { from, to } = state.filters;
+  const figures = balances(state.ledgers, state.vouchers, { from, to }).get(id);
+
+  let running = figures.opening;
+  const rows = [];
+  for (const v of state.vouchers) {
+    if ((from && v.date < from) || (to && v.date > to)) continue;
+    for (const entry of v.entries.filter((e) => e.ledgerId === id)) {
+      running += entry.amount;
+      const against = v.entries.filter((e) => Math.sign(e.amount) !== Math.sign(entry.amount)).map((e) => ledgerName(e.ledgerId));
+      rows.push([
+        showDate(v.date),
+        h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.number}`),
+        against.join(', '),
+        entry.amount > 0 ? rupees(entry.amount) : '',
+        entry.amount < 0 ? rupees(-entry.amount) : '',
+        formatDrCr(running),
+      ]);
+    }
+  }
+
+  return [
+    h('h2', {}, `${ledger.name} — statement`),
+    h('div', { class: 'filters' }, dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), printButton()),
+    h('p', {}, `Opening balance: ${formatDrCr(figures.opening)}`),
+    table([col('Tarikh'), col('Voucher'), col('Saamne wala'), num('Debit'), num('Credit'), num('Balance')], rows, {
+      foot: [['', '', 'Closing', rupees(figures.debit), rupees(figures.credit), formatDrCr(figures.closing)]],
+    }),
+  ];
+}
+
+/* ── reports ─────────────────────────────────────────────── */
+
+const REPORTS = { trial: 'Trial Balance', pl: 'Profit & Loss', bs: 'Balance Sheet' };
+
+function sideTable(title, rows, totalLabel, total) {
+  return h(
+    'div',
+    {},
+    h('h3', {}, title),
+    table(
+      [col('Ledger'), num('Amount')],
+      rows.map((r) => [h('div', {}, r.name, h('div', { class: 'muted small' }, r.group)), rupees(r.amount)]),
+      { foot: [[totalLabel, rupees(total)]] },
+    ),
+  );
+}
+
+function viewReports(kind = 'trial') {
+  const to = state.filters.to;
+  const from = state.filters.from || (state.vouchers.some((v) => v.date < fyStart()) ? fyStart() : '');
+  let body;
+
+  if (kind === 'pl') {
+    const pl = profitAndLoss(state.ledgers, state.vouchers, { from, to });
+    body = [
+      h(
+        'div',
+        { class: 'split' },
+        sideTable('Kharche (Expenses)', [...pl.directExpense, ...pl.indirectExpense], 'Total kharche', pl.expense),
+        sideTable('Aamdani (Income)', [...pl.directIncome, ...pl.indirectIncome], 'Total aamdani', pl.income),
+      ),
+      h('p', { class: 'result' }, `Gross ${pl.grossProfit < 0 ? 'Loss' : 'Profit'}: ${rupees(Math.abs(pl.grossProfit))}`),
+      h('p', { class: 'result' }, `Net ${pl.netProfit < 0 ? 'Loss' : 'Profit'}: ${rupees(Math.abs(pl.netProfit))}`),
+      h('p', { class: 'muted small' }, 'Closing stock is report me shaamil nahi hai.'),
+    ];
+  } else if (kind === 'bs') {
+    const bs = balanceSheet(state.ledgers, state.vouchers, to);
+    body = [
+      h(
+        'div',
+        { class: 'split' },
+        sideTable('Liabilities', bs.liabilities, 'Total', bs.totalLiabilities),
+        sideTable('Assets', bs.assets, 'Total', bs.totalAssets),
+      ),
+    ];
+  } else {
+    const tb = trialBalance(state.ledgers, state.vouchers, to);
+    body = [
+      table(
+        [col('Ledger'), col('Group'), num('Debit'), num('Credit')],
+        tb.rows.map((r) => [r.name, r.group, r.dr ? rupees(r.dr) : '', r.cr ? rupees(r.cr) : '']),
+        { foot: [['Total', '', rupees(tb.totalDr), rupees(tb.totalCr)]] },
+      ),
+      tb.difference !== 0 &&
+        h('p', { class: 'error' }, `Opening balances me ${rupees(Math.abs(tb.difference))} ka farak hai — ledgers ke opening balance check karein.`),
+    ];
+  }
+
+  return [
+    h(
+      'div',
+      { class: 'tabs' },
+      Object.entries(REPORTS).map(([key, label]) => h('a', { class: `tab${key === kind ? ' active' : ''}`, href: `#reports/${key}` }, label)),
+    ),
+    h('h2', {}, REPORTS[kind] ?? REPORTS.trial),
+    h('div', { class: 'filters' }, kind === 'pl' && dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), printButton()),
+    body,
+  ];
+}
+
+/* ── shell + router ──────────────────────────────────────── */
+
+const NAV = [
+  ['home', 'Home'],
+  ['voucher', 'Voucher'],
+  ['daybook', 'Day Book'],
+  ['ledgers', 'Ledgers'],
+  ['reports', 'Reports'],
+];
+
+const VIEWS = {
+  home: viewHome,
+  voucher: viewVoucher,
+  daybook: viewDayBook,
+  ledgers: viewLedgers,
+  ledger: viewStatement,
+  reports: viewReports,
+};
+
+const route = () => location.hash.slice(1).split('/');
+
+function render() {
+  if (!state.user) return;
+  const [name, param] = route();
+  const view = Object.hasOwn(VIEWS, name) ? name : 'home';
+  const current = view === 'ledger' ? 'ledgers' : view;
+
+  const logout = h(
+    'button',
+    {
+      class: 'btn small',
+      onclick: () =>
+        run(logout, async () => {
+          await api('POST', 'logout', {});
+          signedOut();
+          history.replaceState(null, '', location.pathname);
+          renderAuth();
+        }),
+    },
+    'Logout',
+  );
+
+  root.replaceChildren(
+    h(
+      'header',
+      { class: 'topbar' },
+      h('div', { class: 'who' }, h('strong', {}, state.user.company), h('span', { class: 'small' }, state.user.email)),
+      logout,
+    ),
+    h('nav', { class: 'nav' }, NAV.map(([key, label]) => h('a', { href: `#${key}`, class: current === key ? 'active' : null }, label))),
+    h('main', { class: 'page' }, VIEWS[view](param)),
+  );
+}
+
+window.addEventListener('hashchange', () => {
+  // Leaving an edit screen throws away unsaved changes to that old voucher.
+  if (state.draft?.id && route()[1] !== state.draft.id) state.draft = null;
+  render();
+  window.scrollTo(0, 0);
 });
 
-/* ── boot ────────────────────────────────────────────────── */
-
-ui.btn.disabled = true;
-ui.btnLabel.textContent = 'Download setup.exe';
-setStatus('Manifest load ho raha hai…');
-
-loadManifest().catch((err) => {
-  console.error(err);
-  ui.btn.disabled = true;
-  setStatus(`✗ Manifest load nahi hua: ${err.message}`, 'bad');
+window.addEventListener('keydown', (event) => {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  const type = SHORTCUTS[event.key];
+  if (!type || !state.user || document.querySelector('dialog[open]')) return;
+  event.preventDefault();
+  if (route()[0] === 'voucher' && state.draft && !state.draft.id) switchType(type);
+  else newVoucher(type);
 });
 
-ui.btn.addEventListener('click', download);
+async function boot() {
+  try {
+    const me = await api('GET', 'me');
+    state.signupOpen = me.signupOpen;
+    state.user = me.user;
+    if (!state.user) return renderAuth();
+    await loadBooks();
+    render();
+  } catch (err) {
+    if (err.code === 'db_not_connected') return renderNoDatabase();
+    root.replaceChildren(
+      h('main', { class: 'auth' }, h('p', { class: 'error' }, err.message), h('button', { class: 'btn', onclick: () => location.reload() }, 'Dobara try karein')),
+    );
+  }
+}
+
+boot();

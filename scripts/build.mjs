@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * Build the static download hub.
+ * Build the static site into dist/: the Bahi Khata web app (index.html), the PC
+ * installer page (pc.html) and the installer parts. The API in functions/ is
+ * picked up by Cloudflare Pages directly and needs no build step.
  *
  * Cloudflare Pages has a hard limit of 25 MiB per asset file, and the official
  * TallyPrime installer is ~69 MiB. So the build splits the untouched installer
@@ -142,6 +144,7 @@ async function main() {
       '/*',
       '  X-Content-Type-Options: nosniff',
       '  Referrer-Policy: strict-origin-when-cross-origin',
+      "  Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
       '',
     ].join('\n'),
   );

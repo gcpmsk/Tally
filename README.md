@@ -14,6 +14,12 @@ Pages limit and the 5 MiB Workers limit) and the browser joins them back into on
 
 > The file is unmodified. Only copied and split for hosting. See [PROVENANCE.md](docs/PROVENANCE.md).
 
+## Live site
+
+**<https://tally-oz8.pages.dev>** — hosted on Cloudflare Pages, works from any phone
+browser (no PC needed to open or download). The repo is connected to the Cloudflare
+Pages project `tally`, so **every push to `main` deploys automatically**.
+
 ## What's in the repo
 
 ```

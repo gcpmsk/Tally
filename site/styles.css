@@ -401,5 +401,20 @@ pre.code {
 @media (max-width: 860px) {
   .hero { grid-template-columns: 1fr; }
   .grid-2 { grid-template-columns: 1fr; }
-  .nav { display: none; }
+
+  /* Phone: section links ko chhupate nahi — ek scrollable row me rakhte hain,
+     taaki mobile browser se bhi Download / Verify / Install / Web par jump ho sake. */
+  .topbar { flex-wrap: wrap; gap: 10px; }
+  .nav {
+    width: 100%;
+    gap: 14px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav a { white-space: nowrap; font-size: 13.5px; }
+
+  /* Mobile par tap target poora, isliye download button full width. */
+  .btn { width: 100%; }
 }

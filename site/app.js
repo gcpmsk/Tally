@@ -20,6 +20,7 @@ import { classicShell } from './classic.js';
 import { masterViews } from './masters.js';
 import { moreReports } from './reports.js';
 import { toolViews } from './tools.js';
+import { extraViews } from './extras.js';
 
 const root = document.getElementById('root');
 const toastBox = document.getElementById('toast');
@@ -137,6 +138,7 @@ async function loadBooks() {
 function signedOut() {
   Object.assign(state, { user: null, ledgers: [], vouchers: [], items: [], profile: {}, draft: null });
   biz.reset();
+  extras.reset();
   masters.reset();
   tools.reset();
   localStorage.removeItem('company');
@@ -890,6 +892,7 @@ const ui = { state, h, field, table, col, num, rupees, showDate, today, fyStart,
 const masters = masterViews(ui);
 const biz = businessViews({ ...ui, masters, amountInWords });
 const tools = toolViews({ ...ui, download: biz.download, switchCompany });
+const extras = extraViews({ ...ui, download: biz.download }, masters);
 const viewMore = moreReports({ ...ui, csvButton: biz.csvButton, download: biz.download }, masters);
 
 function switchCompany(id) {
@@ -898,6 +901,7 @@ function switchCompany(id) {
   biz.reset();
   masters.reset();
   tools.reset();
+  extras.reset();
   run(null, async () => {
     await loadBooks();
     location.hash = '#home';
@@ -920,6 +924,7 @@ const VIEWS = {
   payroll: () => masters.viewPayroll(),
   more: (key) => viewMore(key),
   tools: (key) => tools.view(key),
+  extra: (key) => extras.view(key),
 };
 
 const route = () => location.hash.slice(1).split('/');

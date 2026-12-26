@@ -41,6 +41,7 @@ export function classicShell({ state, h, rupees, showDate, today, fyStart, newVo
     ['UTILITIES', [
       ['N', 'Company Settings / Users', go('#settings')],
       ['U', 'Utilities: Import, e-Invoice, Edit Log', go('#tools')],
+      ['X', 'POS, GSTR-2B, PF / Tax, Locked Backup', go('#extra')],
     ]],
   ];
   const allowed = ([, , , write]) => !write || canWrite();

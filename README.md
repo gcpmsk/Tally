@@ -20,21 +20,23 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 - Banking: reconciliation, statement CSV match, cheque print
 - e-Invoice, e-Way Bill aur GSTR-1 ki JSON file
 - Kai companies, Owner / Staff / Viewer users, Edit Log, backup aur restore
+- POS billing (cash, barcode, receipt), bill ko WhatsApp / email par bhejne ka link
+- GSTR-2B JSON matching, PF ECR file, salary tax aur gratuity ka andaza, FIFO stock value, password wala backup
 - Tally XML import / export, Excel (CSV) import / export, calculator
 
 ## TallyPrime se farak (abhi nahi hai)
 
-- GST / e-invoice / e-way portal se seedha connection; GSTR-2A/2B reconciliation; bank se seedha connection
-- TDS return (24Q/26Q), salary par income tax, gratuity, attendance vouchers, PF ECR file
-- TDL customisation, Tally.NET remote access, data sync, TallyVault, split company, POS
+- GST / e-invoice / e-way portal se seedha connection; GSTR-2A reconciliation; bank se seedha connection
+- TDS return (24Q/26Q), salary TDS ki apne aap katauti, attendance vouchers
+- TDL customisation, Tally.NET remote access, data sync, TallyVault (sirf backup file lock hoti hai), split company
 - Tally ki data files (.900) seedhe nahi khulti; XML export karke import karein
-- Naye voucher type aur custom security levels, dusri bhashayein, email / WhatsApp bhejna
+- Naye voucher type aur custom security levels, dusri bhashayein, app se seedha email / WhatsApp bhejna (PDF attach nahi hota)
 
 Seemayein: stock value sirf weighted average; har voucher me ek cost centre aur ek TDS detail;
 TDS ki ledger entry khud nahi banti; forex gain / loss nahi; compound unit me conversion nahi.
 Tally XML me item lines aur stock vouchers nahi aate-jaate, isliye import ke baad stock quantity
 Tally se match nahi karegi. Ek baar me import / restore lagbhag 1.8 MB data tak.
-JSON files sarkari portal par abhi jaanchi nahi gayi. Staff / Viewer owner ki sabhi companies dekh sakte hain.
+GST JSON, GSTR-2B matching aur PF ECR asli portal file par abhi jaanche nahi gaye. Staff / Viewer owner ki sabhi companies dekh sakte hain.
 
 ## Pehli baar setup (ek hi baar)
 
@@ -61,6 +63,7 @@ site/classic.js                    Gateway, function-key bar, keyboard shortcuts
 site/masters.js                    masters, order / stock vouchers, payroll
 site/reports.js                    Display More Reports
 site/tools.js, tally-xml.js        banking, GST files, import / export, edit log
+site/extras.js, extras-logic.js    POS, GSTR-2B, PF / tax, FIFO, locked backup
 site/books.js                      accounting rules (browser + API dono)
 functions/api/[[path]].js          API: login, session, ledgers, vouchers
 site/pc.html, pc.js, styles.css    TallyPrime PC installer page (/pc)

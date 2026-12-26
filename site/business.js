@@ -15,6 +15,20 @@ export function businessViews(ui) {
   const option = (value, label) => h('option', { value }, label);
   const printButton = () => h('button', { class: 'btn small', onclick: () => window.print() }, 'Print / PDF');
 
+  /** Opens WhatsApp / email with the bill summary typed in; nothing is sent by the app itself. */
+  function shareLinks(v) {
+    const inv = v.invoice;
+    const info = state.masters.find((m) => m.kind === 'ledgerx' && m.name === inv.party.id)?.data ?? {};
+    const label = `${INVOICE_KINDS[inv.kind].label} ${v.number}`;
+    const body = encodeURIComponent(`${state.company}\n${label}, ${showDate(v.date)}\n${inv.party.name}\nTotal: ${rupees(inv.total)}`);
+    const digits = String(info.phone ?? '').replace(/\D/g, '').replace(/^0+/, '');
+    const phone = digits.length === 10 ? `91${digits}` : digits;
+    return [
+      h('a', { class: 'btn small', href: `https://wa.me/${phone}?text=${body}`, target: '_blank', rel: 'noopener' }, 'WhatsApp'),
+      h('a', { class: 'btn small', href: `mailto:${encodeURIComponent(info.email ?? '')}?subject=${encodeURIComponent(label)}&body=${body}` }, 'Email'),
+    ];
+  }
+
   function download(name, content, type) {
     const link = h('a', { href: URL.createObjectURL(new Blob([content], { type })), download: name });
     link.click();
@@ -366,7 +380,7 @@ export function businessViews(ui) {
     const headers = [col('Item'), col('HSN'), num('Qty'), num('Rate'), num('Disc'), num('GST'), num('Taxable')];
     const foot = (label, amount) => ['', '', '', '', '', label, rupees(amount)];
     return [
-      h('div', { class: 'row filters' }, printButton(), h('button', { class: 'btn small write', onclick: () => editInvoice(v) }, 'Edit'), remove),
+      h('div', { class: 'row filters' }, printButton(), shareLinks(v), h('button', { class: 'btn small write', onclick: () => editInvoice(v) }, 'Edit'), remove),
       h(
         'article',
         { class: 'card invoice' },

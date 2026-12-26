@@ -69,7 +69,7 @@ export function masterViews(ui) {
     bom: ['Bill of Materials', () => [['name', 'BOM naam'], ['itemId', 'Tayyar item', 'select', items()], ['qty', 'Banne wali qty', 'number'],
       ...[1, 2, 3, 4, 5, 6, 7, 8].flatMap((n) => [[`c${n}`, `Component ${n}`, 'select', items()], [`q${n}`, `Qty ${n}`, 'number']])]],
     employee: ['Employees (Payroll)', () => [['name', 'Naam'], ['code', 'Employee no.'], ['designation', 'Designation / Group'], ['basic', 'Basic (mahina)', 'money'], ['hra', 'HRA', 'money'], ['other', 'Other allowance', 'money'],
-      ['pt', 'Professional tax', 'money'], ['pf', 'PF lagega (12%)', 'check'], ['esi', 'ESI lagega', 'check'], ['pan', 'PAN'], ['uan', 'UAN'], ['bank', 'Bank A/c']]],
+      ['pt', 'Professional tax', 'money'], ['pf', 'PF lagega (12%)', 'check'], ['esi', 'ESI lagega', 'check'], ['joined', 'Joining date', 'date'], ['pan', 'PAN'], ['uan', 'UAN'], ['bank', 'Bank A/c']]],
   };
 
   const save = (kind, master, name, data) =>
@@ -209,7 +209,7 @@ export function masterViews(ui) {
     pay ??= { month: today().slice(0, 7), days: {} };
     const staff = of('employee');
     const days = new Date(Number(pay.month.slice(0, 4)), Number(pay.month.slice(5)), 0).getDate();
-    const rows = staff.map((e) => ({ name: e.name, ...payslip(e.data, pay.days[e.id] ?? days, days) }));
+    const rows = staff.map((e) => ({ name: e.name, days, present: pay.days[e.id] ?? days, ...payslip(e.data, pay.days[e.id] ?? days, days) }));
     const sum = (key) => rows.reduce((t, r) => t + r[key], 0);
     const button = h('button', {
       class: 'btn primary write',

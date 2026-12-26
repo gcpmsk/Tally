@@ -1,5 +1,5 @@
 /** Pure rules for the extra tools. Money is in paise. */
-import { movements } from './books.js';
+import { movements, numberOf } from './books.js';
 
 /** Salary income tax, new regime, tax year 2026-27. Takes yearly gross salary. */
 export function salaryTax(gross) {
@@ -66,13 +66,13 @@ export function match2b(json, vouchers) {
   for (const v of vouchers) {
     const i = v.invoice;
     if (!i || !['purchase', 'debit_note'].includes(i.kind) || !i.party.gstin) continue;
-    const key = `${i.kind}|${billKey(i.party.gstin, i.ref || v.number)}`;
+    const key = `${i.kind}|${billKey(i.party.gstin, i.ref || numberOf(v))}`;
     const theirs = portal.get(key);
     portal.delete(key);
     const tax = i.cgst + i.sgst + i.igst;
     const same = theirs && Math.abs(theirs.taxable - i.taxable) <= 100 && Math.abs(theirs.tax - tax) <= 100;
     rows.push({ status: !theirs ? 'Sirf books me' : same ? 'Match' : 'Amount alag', gstin: i.party.gstin, name: i.party.name,
-      number: i.ref || String(v.number), date: v.date, book: tax, portal: theirs?.tax ?? 0 });
+      number: i.ref || numberOf(v), date: v.date, book: tax, portal: theirs?.tax ?? 0 });
   }
   for (const p of portal.values()) rows.push({ status: 'Sirf 2B me', gstin: p.gstin, name: p.name, number: p.number, date: '', book: 0, portal: p.tax });
   return rows;

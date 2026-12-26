@@ -1,5 +1,5 @@
 /** Masters, stock / order vouchers and payroll screens. */
-import { DOC_TYPES, GROUPS, toPaise, payslip } from './books.js';
+import { DOC_TYPES, GROUPS, INVOICE_KINDS, VOUCHER_TYPES, checkPayHead, priceName, toPaise, payslip } from './books.js';
 import { salaryTax } from './extras-logic.js';
 
 export function masterViews(ui) {
@@ -69,7 +69,7 @@ export function masterViews(ui) {
     stockcategory: ['Stock Categories', () => [['name', 'Naam'], ['under', 'Under', 'select', names('stockcategory')]]],
     costcategory: ['Cost Categories', () => [['name', 'Naam']]],
     vouchertype: ['Voucher Types', () => [['name', 'Naam'], ['parent', 'Type of voucher']]],
-    pricelist: ['Price Levels / Price List', () => [['level', 'Price level (Retail, Wholesale…)'], ['itemId', 'Item', 'select', items()], ['rate', 'Rate', 'money'], ['disc', 'Disc %', 'number']]],
+    pricelist: ['Price Levels / Price List', () => [['level', 'Price level (Retail, Wholesale…)'], ['itemId', 'Item', 'select', items()], ['rate', 'Rate', 'money'], ['disc', 'Disc %', 'number'], ['minQty', 'Kitni qty se (slab)', 'number'], ['from', 'Kis tarikh se', 'date']]],
     bom: ['Bill of Materials', () => [['name', 'BOM naam'], ['itemId', 'Tayyar item', 'select', items()], ['qty', 'Banne wali qty', 'number'],
       ...[1, 2, 3, 4, 5, 6, 7, 8].flatMap((n) => [[`c${n}`, `Component ${n}`, 'select', items()], [`q${n}`, `Qty ${n}`, 'number']])]],
     employee: ['Employees (Payroll)', () => [['name', 'Naam'], ['code', 'Employee no.'], ['designation', 'Designation / Group'], ['basic', 'Basic (mahina)', 'money'], ['hra', 'HRA', 'money'], ['other', 'Other allowance', 'money'],
@@ -77,14 +77,27 @@ export function masterViews(ui) {
   };
 
   MASTERS.payhead = ['Pay Heads (Salary Structure)', () => [['name', 'Pay head naam'], ['type', 'Type', 'select', [['earning', 'Earning'], ['deduction', 'Deduction']]],
-    ['calc', 'Hisaab', 'select', [['flat', 'Fixed ₹ mahina'], ['percent', '% of Basic']]], ['value', '₹ ya %', 'number'], ['employee', 'Employee (khali = sab)', 'select', names('employee')]]];
+    ['calc', 'Hisaab', 'select', [['flat', 'Fixed ₹ mahina'], ['percent', '% of Basic'], ['slab', 'Slab (gross par)'], ['formula', 'Formula'], ['overtime', 'Overtime (₹ per ghanta)']]], ['value', '₹ ya %', 'number'], ['rule', 'Slab 15000:0, above:200 ya formula basic*10%'], ['employee', 'Employee (khali = sab)', 'select', names('employee')]]];
+
+  const allTypes = [...VOUCHER_TYPES, ...Object.keys(DOC_TYPES)].map((t) => [t, t]);
+  Object.assign(MASTERS, {
+    numbering: ['Voucher Numbering', () => [['name', 'Voucher type', 'select', allTypes], ['prefix', 'Prefix — {FY} = 26-27, {MM} = mahina'], ['suffix', 'Suffix'], ['width', 'Kitne ank (0001 = 4)', 'number'], ['start', 'Shuru number', 'number'],
+      ['restart', 'Dobara 1 se', 'select', [['', 'Kabhi nahi'], ['yearly', 'Har financial year'], ['monthly', 'Har mahine']]]]],
+    vchclass: ['Voucher Classes (bill ke tay charges)', () => [['name', 'Class naam'], ['kind', 'Bill', 'select', Object.entries(INVOICE_KINDS).map(([k, v]) => [k, v.label])],
+      ...[1, 2, 3].flatMap((n) => [[`l${n}`, `Charge ledger ${n}`, 'select', ledgers()], [`p${n}`, `% of items ${n}`, 'number'], [`a${n}`, `ya fixed ₹ ${n}`, 'money'], [`t${n}`, `Charge ${n} par GST lagega`, 'check']])]],
+    tdsnature: ['TDS Nature of Payment', () => [['name', 'Naam'], ['section', 'Section'], ['rate', 'Rate %', 'number'], ['single', 'Ek bill ki limit', 'money'], ['yearly', 'Saal ki limit', 'money']]],
+    challan: ['TDS / GST Challan', () => [['no', 'Challan no.'], ['type', 'Type', 'select', [['TDS', 'TDS'], ['TCS', 'TCS'], ['GST', 'GST']]], ['date', 'Tarikh', 'date'], ['bsr', 'BSR code / CIN'], ['section', 'Section'], ['amount', 'Amount', 'money']]],
+    leavetype: ['Leave Types', () => [['name', 'Naam'], ['paid', 'Paid leave (salary nahi kategi)', 'check']]],
+  });
 
   const save = (kind, master, name, data) =>
     api(master ? 'PUT' : 'POST', master ? `masters/${master.id}` : 'masters', { kind, name, data });
 
   const editMaster = (kind, master) =>
     dialogForm(MASTERS[kind][0], MASTERS[kind][1](), master ? { name: master.name, ...master.data } : {}, async ({ name, ...data }) => {
-      const auto = kind === 'pricelist' ? `${data.level} · ${itemName(data.itemId)}` : name;
+      if (kind === 'payhead' && !checkPayHead(data)) throw new Error('Slab ya formula galat hai. Formula me basic, hra, other, gross, present, days, ot chalte hain.');
+      if (kind === 'challan' && !(data.no && data.date && data.amount)) throw new Error('Challan no., tarikh aur amount daalein.');
+      const auto = kind === 'pricelist' ? priceName(data, itemName(data.itemId)) : kind === 'challan' ? `${data.type} ${data.no} · ${data.date}` : name;
       await save(kind, master, auto, data);
     });
 
@@ -93,7 +106,7 @@ export function masterViews(ui) {
     const master = of('ledgerx').find((m) => m.name === ledger.id);
     dialogForm(`${ledger.name} — details`, [['subGroup', 'Sub-group', 'select', names('group')], ['pan', 'PAN'], ['phone', 'Phone'], ['email', 'Email'],
       ['creditDays', 'Credit period (din)', 'number'], ['creditLimit', 'Credit limit', 'money'], ['interest', 'Interest % saalana', 'number'],
-      ['bank', 'Bank naam'], ['account', 'Account no.'], ['ifsc', 'IFSC'], ['priceLevel', 'Price level', 'select', [['', '—'], ...[...new Set(of('pricelist').map((p) => p.data.level))].map((l) => [l, l])]]],
+      ['tdsNature', 'TDS nature (journal / purchase me apne aap)', 'select', names('tdsnature')], ['bank', 'Bank naam'], ['account', 'Account no.'], ['ifsc', 'IFSC'], ['priceLevel', 'Price level', 'select', [['', '—'], ...[...new Set(of('pricelist').map((p) => p.data.level))].map((l) => [l, l])]]],
       master?.data ?? {}, (data) => save('ledgerx', master, ledger.id, data));
   }
 
@@ -108,10 +121,16 @@ export function masterViews(ui) {
       const value = key === 'name' ? m.name : m.data[key];
       if (type === 'money') return rupees(value || 0);
       if (type === 'select') return options.find((o) => o[0] === value)?.[1] ?? '';
-      return String(value ?? '');
+      return type === 'check' ? (value ? 'Haan' : 'Nahi') : String(value ?? '');
     };
+    const common = h('button', { class: 'btn write', onclick: () => run(common, async () => {
+      for (const [name, rate, single, yearly] of [['Contractor (individual / HUF)', 1, 3_000_000, 10_000_000], ['Contractor (company / firm)', 2, 3_000_000, 10_000_000], ['Professional fees', 10, 0, 5_000_000]]) await save(kind, null, name, { section: '393(1)', rate, single, yearly });
+      await loadBooks();
+      render();
+    }) }, 'Aam TDS nature jodein (2026-27, CA se jaanchein)');
     return [
       h('div', { class: 'row between' }, h('h2', {}, MASTERS[kind][0]), h('button', { class: 'btn primary write', onclick: () => editMaster(kind) }, '+ Create')),
+      kind === 'tdsnature' && !of(kind).length && common,
       table([...spec.map((s) => col(s[1])), num('')], of(kind).map((m) => [
         ...spec.map((s) => show(m, s)),
         h('div', { class: 'row end' },
@@ -132,7 +151,7 @@ export function masterViews(ui) {
       const v = state.allVouchers.find((x) => x.id === value);
       if (!v?.doc) return [h('p', {}, 'Voucher nahi mila.')];
       if (doc?.id !== v.id) {
-        doc = { id: v.id, type: v.type, date: v.date, narration: v.narration, partyId: v.doc.partyId, ref: v.doc.ref,
+        doc = { id: v.id, type: v.type, date: v.date, narration: v.narration, partyId: v.doc.partyId, ref: v.doc.ref, extraCost: money(v.doc.extraCost),
           lines: v.doc.lines.map((l) => ({ ...l, qty: String(l.qty), rate: money(l.rate) })) };
       }
     } else {
@@ -164,7 +183,7 @@ export function masterViews(ui) {
         event.preventDefault();
         run(button, async () => {
           const lines = d.lines.filter((l) => l.itemId).map((l) => ({ ...l, qty: Number(l.qty || 0), rate: toPaise(l.rate || '0') }));
-          await api(d.id ? 'PUT' : 'POST', d.id ? `docs/${d.id}` : 'docs', { ...d, lines });
+          await api(d.id ? 'PUT' : 'POST', d.id ? `docs/${d.id}` : 'docs', { ...d, lines, extraCost: journal ? toPaise(d.extraCost || '0') : 0 });
           await loadBooks();
           toast(`${d.type} save ho gaya.`);
           doc = null;
@@ -188,6 +207,7 @@ export function masterViews(ui) {
         field('Expiry', { type: 'date', ...bind(line, 'expiry') }),
         h('button', { type: 'button', class: 'btn icon', onclick: () => { d.lines.splice(index, 1); render(); } }, '×'))),
       h('button', { type: 'button', class: 'btn small', onclick: () => { d.lines.push(blank()); render(); } }, '+ Item line'),
+      journal && field('Banane ka extra kharch ₹ (Production item ki cost me judega)', { inputmode: 'decimal', ...bind(d, 'extraCost') }),
       field('Narration', { maxlength: 500, ...bind(d, 'narration') }),
       h('div', { class: 'row' }, button,
         d.id && h('button', { type: 'button', class: 'btn danger owner-only', onclick: () => confirm('Delete karein?') && run(null, async () => { await api('DELETE', `vouchers/${d.id}`); await loadBooks(); doc = null; location.hash = '#daybook'; }) }, 'Delete'),
@@ -213,14 +233,18 @@ export function masterViews(ui) {
   }
 
   function viewPayroll() {
-    pay ??= { month: today().slice(0, 7), days: {} };
+    pay ??= { month: today().slice(0, 7), days: {}, leaves: {}, ot: {} };
     const staff = of('employee');
     const days = new Date(Number(pay.month.slice(0, 4)), Number(pay.month.slice(5)), 0).getDate();
     // Attendance is kept by employee name, so it survives backup and restore.
     const attendance = of('attendance').find((m) => m.name === pay.month);
+    const leaveTypes = of('leavetype');
+    const overtime = of('payhead').some((p) => p.data.calc === 'overtime');
     const rows = staff.map((e) => {
+      pay.leaves[e.id] ??= { ...attendance?.data.leaves?.[e.name] };
+      pay.ot[e.id] ??= attendance?.data.ot?.[e.name] ?? 0;
       pay.days[e.id] ??= attendance?.data.days?.[e.name] ?? days;
-      const slip = payslip(e.data, pay.days[e.id], days, of('payhead').filter((p) => !p.data.employee || p.data.employee === e.name).map((p) => ({ name: p.name, ...p.data })));
+      const slip = payslip(e.data, pay.days[e.id], days, of('payhead').filter((p) => !p.data.employee || p.data.employee === e.name).map((p) => ({ name: p.name, ...p.data })), pay.ot[e.id]);
       const yearly = (slip.gross && pay.days[e.id] ? (slip.gross * days) / pay.days[e.id] : 0) * 12;
       const tds = pay.tds && slip.gross ? Math.min(Math.round(salaryTax(yearly).tax / 1200) * 100, slip.net) : 0;
       return { name: e.name, days, present: pay.days[e.id], ...slip, tds, net: slip.net - tds };
@@ -253,20 +277,26 @@ export function masterViews(ui) {
 
     return [
       h('h2', {}, 'Payroll Voucher'),
-      h('div', { class: 'row' }, field('Mahina', { type: 'month', value: pay.month, onchange: (e) => { pay = { month: e.target.value || today().slice(0, 7), days: {} }; render(); } }),
+      h('div', { class: 'row' }, field('Mahina', { type: 'month', value: pay.month, onchange: (e) => { pay = { month: e.target.value || today().slice(0, 7), days: {}, leaves: {}, ot: {} }; render(); } }),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!pay.tds, onchange: (e) => { pay.tds = e.target.checked; render(); } }), 'Salary TDS kaatein (andaza, new regime)'),
-        h('a', { class: 'btn', href: '#masters/employee' }, 'Employees'), h('a', { class: 'btn', href: '#masters/payhead' }, 'Pay Heads'),
+        h('a', { class: 'btn', href: '#masters/employee' }, 'Employees'), h('a', { class: 'btn', href: '#masters/payhead' }, 'Pay Heads'), h('a', { class: 'btn', href: '#masters/leavetype' }, 'Leave Types'),
         h('button', { class: 'btn write', onclick: () => run(null, async () => {
-          await save('attendance', attendance, pay.month, { days: Object.fromEntries(staff.map((e) => [e.name, pay.days[e.id]])) });
+          await save('attendance', attendance, pay.month, Object.fromEntries(['days', 'leaves', 'ot'].map((k) => [k, Object.fromEntries(staff.map((e) => [e.name, pay[k][e.id]]))])));
           await loadBooks();
           toast('Attendance save ho gayi.');
           render();
         }) }, 'Attendance save'), h('a', { class: 'btn', href: '#more/payslips' }, 'Pay Slips')),
-      table([col('Employee'), num('Din'), num('Gross'), num('PF'), num('ESI'), num('PT'), num('Deduct'), num('TDS'), num('Net'), num('Employer PF+ESI')], staff.map((e, i) => {
+      table([col('Employee'), ...leaveTypes.map((l) => num(l.name)), ...(overtime ? [num('OT ghante')] : []), num('Din'), num('Gross'), num('PF'), num('ESI'), num('PT'), num('Deduct'), num('TDS'), num('Net'), num('Employer PF+ESI')], staff.map((e, i) => {
         const r = rows[i];
-        return [e.name, h('input', { class: 'tiny', inputmode: 'decimal', value: pay.days[e.id] ?? days, onchange: (ev) => { pay.days[e.id] = Math.min(days, Math.max(0, Number(ev.target.value) || 0)); render(); } }),
+        const box = (value, set) => h('input', { class: 'tiny', inputmode: 'decimal', value: value || 0, onchange: (ev) => { set(Math.max(0, Number(ev.target.value) || 0)); render(); } });
+        const leave = (l) => box(pay.leaves[e.id][l.name], (n) => {
+          pay.leaves[e.id][l.name] = Math.min(n, days);
+          // Unpaid leave cuts the paid days; paid leave is only recorded.
+          pay.days[e.id] = Math.max(0, days - leaveTypes.filter((t) => !t.data.paid).reduce((t, x) => t + (pay.leaves[e.id][x.name] || 0), 0));
+        });
+        return [e.name, ...leaveTypes.map(leave), ...(overtime ? [box(pay.ot[e.id], (n) => (pay.ot[e.id] = n))] : []), h('input', { class: 'tiny', inputmode: 'decimal', value: pay.days[e.id] ?? days, onchange: (ev) => { pay.days[e.id] = Math.min(days, Math.max(0, Number(ev.target.value) || 0)); render(); } }),
           rupees(r.gross), rupees(r.pf), rupees(r.esi), rupees(r.pt), rupees(r.ded), rupees(r.tds), rupees(r.net), rupees(r.employerPf + r.employerEsi)];
-      }), { foot: [['Total', '', ...['gross', 'pf', 'esi', 'pt', 'ded', 'tds', 'net'].map((k) => rupees(sum(k))), rupees(sum('employerPf') + sum('employerEsi'))]] }),
+      }), { foot: [['Total', ...leaveTypes.map(() => ''), ...(overtime ? [''] : []), '', ...['gross', 'pf', 'esi', 'pt', 'ded', 'tds', 'net'].map((k) => rupees(sum(k))), rupees(sum('employerPf') + sum('employerEsi'))]] }),
       button,
     ];
   }

@@ -67,19 +67,64 @@ export const INVOICE_KINDS = {
 
 export const GSTIN_PATTERN = /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/;
 
-/** GST totals for invoice lines. qty may have 3 decimals; rate is in paise. */
-export function computeInvoice(lines, interstate = false, reverse = false) {
-  const out = lines.map((l) => {
-    const taxable = Math.round(Math.round(l.qty * l.rate) * (1 - (l.disc || 0) / 100));
+/** The number printed on a voucher: its own series / Tally number, else the running number. */
+export const numberOf = (v) => v.meta?.voucherNo || String(v.number);
+
+/** Price list rows are kept one per level + item + starting quantity + date. */
+export const priceName = (p, item) => `${p.level} · ${item}${p.minQty ? ` · ${p.minQty}+` : ''}${p.from ? ` · ${p.from} se` : ''}`;
+
+/** The price list row in force: newest date first, then the largest quantity slab reached. */
+export function priceFor(masters, level, itemId, qty, date) {
+  const rows = masters.map((m) => m.data).filter((p) => level && p.level === level && p.itemId === itemId && (p.from || '') <= date);
+  const newest = rows.reduce((d, p) => ((p.from || '') > d ? p.from : d), '');
+  return rows.filter((p) => (p.from || '') === newest && (p.minQty || 0) <= qty).sort((a, b) => (b.minQty || 0) - (a.minQty || 0))[0];
+}
+
+/** Numbering rule of one voucher type on a date: text around the number and the dates that share a count. */
+export function series(setup = {}, date) {
+  const year = Number(date.slice(0, 4)) - (date.slice(5, 7) < '04' ? 1 : 0);
+  const fy = `${String(year).slice(2)}-${String(year + 1).slice(2)}`;
+  const fill = (s) => String(s ?? '').slice(0, 30).replaceAll('{FY}', fy).replaceAll('{MM}', date.slice(5, 7));
+  const whole = (n, max) => Math.min(Math.max(Math.floor(Number(n) || 0), 0), max);
+  const [from, to] = { yearly: [`${year}-04-01`, `${year + 1}-03-31`], monthly: [`${date.slice(0, 7)}-01`, `${date.slice(0, 7)}-31`] }[setup.restart] ?? ['0000-01-01', '9999-12-31'];
+  return { prefix: fill(setup.prefix), suffix: fill(setup.suffix), width: whole(setup.width, 10), start: whole(setup.start, 1e9), from, to };
+}
+
+/** Share `total` in the proportion of `weights`; the last weighted row takes the odd paise. */
+export function spread(weights, total) {
+  const whole = weights.reduce((t, w) => t + w, 0);
+  if (!whole) return weights.map((_, i) => (i ? 0 : total));
+  const last = weights.findLastIndex((w) => w > 0);
+  let left = total;
+  return weights.map((w, i) => {
+    const part = i === last ? left : Math.round(total * (w / whole));
+    left -= part;
+    return part;
+  });
+}
+
+/**
+ * GST totals for invoice lines. qty may have 3 decimals; rate is in paise.
+ * `billed` is the charged quantity when it differs from the goods moved. Extra
+ * charges marked `taxed` join the taxable value of the items; others are added after tax.
+ */
+export function computeInvoice(lines, interstate = false, reverse = false, extras = []) {
+  const goods = lines.map((l) => Math.round(Math.round((l.billed ?? l.qty) * l.rate) * (1 - (l.disc || 0) / 100)));
+  const charge = (taxed) => extras.filter((x) => Boolean(x.taxed) === taxed).reduce((t, x) => t + x.amount, 0);
+  const untaxed = charge(false);
+  const addl = spread(goods, charge(true));
+  const landed = spread(goods, untaxed);
+  const out = lines.map(({ addl: _a, landed: _l, ...l }, i) => {
+    const taxable = goods[i] + addl[i];
     const half = interstate ? 0 : Math.round((taxable * l.gst) / 200);
     const igst = interstate ? Math.round((taxable * l.gst) / 100) : 0;
     const cess = Math.round((taxable * (l.cessRate || 0)) / 100);
-    return { ...l, taxable, cgst: half, sgst: half, igst, cess };
+    return { ...l, ...(addl[i] && { addl: addl[i] }), ...(landed[i] && { landed: landed[i] }), taxable, cgst: half, sgst: half, igst, cess };
   });
   const add = (key) => out.reduce((t, l) => t + l[key], 0);
   const [taxable, cgst, sgst, igst, cess] = ['taxable', 'cgst', 'sgst', 'igst', 'cess'].map(add);
   // Under reverse charge the buyer pays the tax to the government, not to the seller.
-  const exact = reverse ? taxable : taxable + cgst + sgst + igst + cess;
+  const exact = untaxed + (reverse ? taxable : taxable + cgst + sgst + igst + cess);
   const total = Math.round(exact / 100) * 100; // invoices are rounded to the rupee
   return { lines: out, taxable, cgst, sgst, igst, cess, roundOff: total - exact, total };
 }
@@ -103,11 +148,15 @@ export function movements(items, vouchers, to = '') {
       const kind = INVOICE_KINDS[v.invoice.kind];
       const buying = kind.group === 'Purchase Accounts';
       for (const l of v.invoice.lines) {
-        add(l, v.invoice.tracking || l.tracked ? 0 : kind.stock * l.qty, buying ? kind.stock * l.taxable : 0, buying ? kind.stock * l.qty : 0);
+        add(l, v.invoice.tracking || l.tracked ? 0 : kind.stock * l.qty, buying ? kind.stock * (l.taxable + (l.landed || 0)) : 0, buying ? kind.stock * l.qty : 0);
       }
       continue;
     }
     const effect = DOC_TYPES[v.type];
+    // Extra production cost of a manufacturing journal goes into the goods produced.
+    const made = effect === 'journal' && v.doc.extraCost ? v.doc.lines.filter((l) => l.dir === 'in') : [];
+    const values = made.map((l) => l.qty * (l.rate || 0));
+    const share = spread(values.some(Boolean) ? values : made.map((l) => l.qty), v.doc.extraCost || 0);
     for (const l of v.doc.lines) {
       if (effect === 'count') {
         const book = list
@@ -118,8 +167,9 @@ export function movements(items, vouchers, to = '') {
       }
       const sign = effect === 'journal' ? (l.dir === 'in' ? 1 : -1) : effect;
       if (!sign) continue;
-      const costs = sign > 0 && l.rate > 0 && (effect === 'journal' || (v.type === 'Receipt Note' && !invoiced.has(v.id)));
-      add(l, sign * l.qty, costs ? Math.round(l.qty * l.rate) : 0, costs ? l.qty : 0);
+      const more = share[made.indexOf(l)] ?? 0;
+      const costs = sign > 0 && (l.rate > 0 || more > 0) && (effect === 'journal' || (v.type === 'Receipt Note' && !invoiced.has(v.id)));
+      add(l, sign * l.qty, costs ? Math.round(l.qty * (l.rate || 0)) + more : 0, costs ? l.qty : 0);
     }
   }
   return list;
@@ -352,15 +402,35 @@ export function balanceSheet(ledgers, vouchers, to = '', items = []) {
 }
 
 /** One month's pay. PF on basic up to ₹15,000; ESI when gross is up to ₹21,000. */
-export function payslip(e, present, days, payHeads = []) {
+const payRule = {
+  /** "15000:0, 20000:150, above:200" — the first limit that covers the wage. */
+  slab(text, wage) {
+    const rows = String(text ?? '').split(',').map((r) => r.split(':').map((x) => x.trim()));
+    return Number(rows.find(([limit]) => limit.toLowerCase() === 'above' || wage <= Number(limit))?.[1]) || 0;
+  },
+  /** "basic*10% + hra/2" with the names in `vars`; null when it cannot be worked out. */
+  formula: (text, vars) => calculate(String(text ?? '').replace(/[a-z]+/gi, (n) => vars[n.toLowerCase()] ?? '?')),
+};
+export const checkPayHead = ({ calc, rule }) => {
+  if (calc === 'slab') return /^\s*\d+\s*:\s*\d+(\.\d+)?(\s*,\s*(\d+|above)\s*:\s*\d+(\.\d+)?)*\s*$/i.test(rule ?? '');
+  return calc !== 'formula' || payRule.formula(rule, { basic: 1, hra: 1, other: 1, gross: 1, present: 1, days: 1, ot: 1 }) !== null;
+};
+
+export function payslip(e, present, days, payHeads = [], ot = 0) {
   const part = (amount) => Math.round(((amount || 0) * present) / days);
   const [basic, hra, other] = [part(e.basic), part(e.hra), part(e.other)];
   // Pay heads: earnings follow attendance; a flat deduction does not.
-  const heads = payHeads.map((p) => ({
-    name: p.name,
-    type: p.type,
-    amount: p.calc === 'percent' ? Math.round((basic * p.value) / 100) : p.type === 'deduction' ? (present ? Math.round(p.value * 100) : 0) : part(p.value * 100),
-  }));
+  const vars = { basic: basic / 100, hra: hra / 100, other: other / 100, gross: (basic + hra + other) / 100, present, days, ot };
+  const amountOf = (p) => (p.calc === 'overtime' ? Math.round(p.value * ot * 100)
+    : p.calc === 'formula' ? Math.max(0, Math.round((payRule.formula(p.rule, vars) ?? 0) * 100))
+    : p.calc === 'slab' ? Math.round(payRule.slab(p.rule, vars.gross) * 100)
+    : p.calc === 'percent' ? Math.round((basic * p.value) / 100) : p.type === 'deduction' ? (present ? Math.round(p.value * 100) : 0) : part(p.value * 100));
+  // Earnings first: a deduction on gross must see all of them.
+  const heads = [];
+  for (const type of ['earning', 'deduction']) {
+    for (const p of payHeads.filter((x) => x.type === type)) heads.push({ name: p.name, type, amount: amountOf(p) });
+    vars.gross = (basic + hra + other + heads.reduce((t, x) => t + (x.type === 'earning' ? x.amount : 0), 0)) / 100;
+  }
   const headTotal = (type) => heads.filter((p) => p.type === type).reduce((t, p) => t + p.amount, 0);
   const extra = headTotal('earning');
   const ded = headTotal('deduction');

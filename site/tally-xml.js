@@ -3,7 +3,7 @@
  * this app stores debit as positive, so signs are flipped both ways.
  * No DOM needed: the small parser below also runs in Node tests.
  */
-import { DOC_TYPES, GROUPS, GSTIN_PATTERN, INVOICE_KINDS, VOUCHER_TYPES } from './books.js';
+import { DOC_TYPES, GROUPS, GSTIN_PATTERN, INVOICE_KINDS, VOUCHER_TYPES, numberOf, priceName } from './books.js';
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 // Tally marks its reserved words with control characters ("&#4; Primary"); drop them.
@@ -226,11 +226,18 @@ export function fromTallyXml(sources, newId = () => crypto.randomUUID()) {
     }
     for (const bom of lists(node, 'MULTICOMPONENTLIST.LIST')) boms.push({ row, bom });
     for (const level of deep(node, 'FULLPRICELIST.LIST').concat(deep(node, 'PRICELEVELLIST.LIST').filter((p) => val(p, 'PRICELEVEL')))) {
-      const slab = lists(level, 'PRICELEVELLIST.LIST').at(-1);
-      if (slab && val(level, 'PRICELEVEL')) prices.push({ row, level: val(level, 'PRICELEVEL'), rate: Math.abs(paise(val(slab, 'RATE'))), disc: Math.abs(num(val(slab, 'DISCOUNT'))) });
+      for (const slab of val(level, 'PRICELEVEL') ? lists(level, 'PRICELEVELLIST.LIST') : []) {
+        prices.push({ row, level: val(level, 'PRICELEVEL'), from: isoDate(val(slab, 'DATE') || val(level, 'DATE')), minQty: Math.abs(num(val(slab, 'STARTINGFROM'))) || 0,
+          rate: Math.abs(paise(val(slab, 'RATE'))), disc: Math.abs(num(val(slab, 'DISCOUNT'))) });
+      }
     }
   }
-  for (const p of prices) master('pricelist', `${p.level} · ${p.row.name}`, { level: p.level, itemId: p.row.id, rate: p.rate, disc: p.disc });
+  for (const p of prices) {
+    // The first date of a level applies from the beginning; later ones are revisions.
+    const first = prices.every((o) => o.row !== p.row || o.level !== p.level || !o.from || o.from >= p.from);
+    const data = { level: p.level, itemId: p.row.id, rate: p.rate, disc: p.disc, from: first ? '' : p.from, minQty: p.minQty };
+    master('pricelist', priceName(data, p.row.name), data);
+  }
   for (const { row, bom } of boms) {
     const data = { itemId: row.id, qty: Math.abs(num(val(bom, 'COMPONENTBASICQTY'))) || 1 };
     lists(bom, 'MULTICOMPONENTITEMLIST.LIST').forEach((c, i) => {
@@ -250,6 +257,12 @@ export function fromTallyXml(sources, newId = () => crypto.randomUUID()) {
     return [...ALL_TYPES].sort((a, b) => b.length - a.length).find((t) => raw.toLowerCase().includes(t.toLowerCase()));
   };
 
+  /** Tally's billed quantity, only when it is not the same as the actual one. */
+  const billedQty = (source, inv) => {
+    const [actual, billed] = ['ACTUALQTY', 'BILLEDQTY'].map((k) => val(source, k) || val(inv, k)).map((t) => t && Math.abs(round3(num(t))));
+    return actual !== '' && billed !== '' && actual !== billed ? { billed } : {};
+  };
+
   const stockLines = (node) => {
     const out = [];
     for (const inv of lists(node, 'ALLINVENTORYENTRIES.LIST', 'INVENTORYENTRIES.LIST', 'INVENTORYENTRIESIN.LIST', 'INVENTORYENTRIESOUT.LIST')) {
@@ -264,6 +277,7 @@ export function fromTallyXml(sources, newId = () => crypto.randomUUID()) {
         out.push({
           itemId: row.id, name: row.name, hsn: row.hsn, unit: row.unit, gst: row.gst, dir,
           qty: Math.abs(round3(num(val(source, 'ACTUALQTY', 'BILLEDQTY') || val(inv, 'ACTUALQTY', 'BILLEDQTY')))),
+          ...billedQty(source, inv),
           rate: Math.abs(paise(val(inv, 'RATE'))), disc: Math.abs(num(val(inv, 'DISCOUNT'))), amount: Math.abs(paise(val(source, 'AMOUNT'))),
           godown: godownName(val(part, 'GODOWNNAME')), batch: batchName(val(part, 'BATCHNAME')), expiry: isoDate(val(part, 'EXPIRYPERIOD')),
           track: meaningful(val(part, 'TRACKINGNUMBER')), order: meaningful(val(part, 'ORDERNO')),
@@ -431,7 +445,6 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
   const of = (kind) => masters.filter((m) => m.kind === kind);
   const msg = (body) => `<TALLYMESSAGE>${body}</TALLYMESSAGE>`;
   const master = (type, name, body) => msg(`<${type} NAME="${esc(name)}" ACTION="Create">${tag('NAME', name)}${body}</${type}>`);
-  const numberOf = (v) => v.meta?.voucherNo || String(v.number);
   const extra = new Map(of('ledgerx').map((m) => [m.name, m.data]));
   const ordered = [...vouchers].sort((a, b) => a.date.localeCompare(b.date));
   const from = day(ordered[0]?.date || new Date().toISOString().slice(0, 10));
@@ -446,7 +459,7 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
     let rows = [mine, sameSide(mine, e)].find((r) => r.length && sum(r) === e.amount);
     if (!rows) {
       if (!isParty(ledger.get(e.ledgerId))) return '';
-      const ref = (!v.meta?.bills && v.meta?.billRef) || v.invoice?.ref || (v.invoice ? `${v.type} #${v.number}` : '');
+      const ref = (!v.meta?.bills && v.meta?.billRef) || v.invoice?.ref || (v.invoice ? `${v.type} #${numberOf(v)}` : '');
       rows = [{ ref, amount: e.amount }];
     }
     billWise.add(e.ledgerId);
@@ -480,7 +493,7 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
   /** One item line. `value` is signed the app's way: goods coming in are positive. */
   const stockLine = (name, line, value, incoming, extra = '', track = '') => {
     const unit = item.get(line.itemId)?.unit || line.unit || 'Nos';
-    const qty = `<ACTUALQTY>${line.qty} ${esc(unit)}</ACTUALQTY><BILLEDQTY>${line.qty} ${esc(unit)}</BILLEDQTY>`;
+    const qty = `<ACTUALQTY>${line.qty} ${esc(unit)}</ACTUALQTY><BILLEDQTY>${line.billed ?? line.qty} ${esc(unit)}</BILLEDQTY>`;
     const batch = list('BATCHALLOCATIONS', `${tag('GODOWNNAME', line.godown || 'Main Location')}${tag('BATCHNAME', line.batch || 'Primary Batch')}${tag('TRACKINGNUMBER', track)}${tag('EXPIRYPERIOD', line.expiry?.replaceAll('-', ''))}<AMOUNT>${amount(value)}</AMOUNT>${qty}`);
     return list(name, `${tag('STOCKITEMNAME', item.get(line.itemId)?.name || line.name)}<ISDEEMEDPOSITIVE>${incoming ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><RATE>${fixed(line.rate)}/${esc(unit)}</RATE>${line.disc ? `<DISCOUNT>${line.disc}</DISCOUNT>` : ''}<AMOUNT>${amount(value)}</AMOUNT>${qty}${batch}${extra}`);
   };
@@ -501,14 +514,15 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
     const inv = v.invoice;
     const kind = INVOICE_KINDS[inv.kind];
     const sign = kind.partyDr ? -1 : 1; // of the goods side: + is a debit
+    const value = (l) => l.taxable - (l.addl || 0); // extra charges go out as their own ledger
     const goods = v.entries.find((e) => ledger.get(e.ledgerId)?.group === kind.group);
     const lines = inv.lines.map((l) => {
-      const allocation = goods ? list('ACCOUNTINGALLOCATIONS', `${tag('LEDGERNAME', ledger.get(goods.ledgerId).name)}<ISDEEMEDPOSITIVE>${sign > 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${amount(sign * l.taxable)}</AMOUNT>${costXml(v, { ledgerId: goods.ledgerId, amount: sign * l.taxable })}`) : '';
+      const allocation = goods ? list('ACCOUNTINGALLOCATIONS', `${tag('LEDGERNAME', ledger.get(goods.ledgerId).name)}<ISDEEMEDPOSITIVE>${sign > 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${amount(sign * value(l))}</AMOUNT>${costXml(v, { ledgerId: goods.ledgerId, amount: sign * value(l) })}`) : '';
       const note = byId.get(l.tracked || inv.tracking);
-      return stockLine('ALLINVENTORYENTRIES', l, sign * l.taxable, kind.stock > 0, allocation, note ? numberOf(note) : '');
+      return stockLine('ALLINVENTORYENTRIES', l, sign * value(l), kind.stock > 0, allocation, note ? numberOf(note) : '');
     }).join('');
     // Whatever the item lines do not carry stays as an ordinary ledger entry.
-    const rest = v.entries.map((e) => (e === goods ? { ...e, amount: e.amount - sign * inv.lines.reduce((t, l) => t + l.taxable, 0) } : e)).filter((e) => e.amount);
+    const rest = v.entries.map((e) => (e === goods ? { ...e, amount: e.amount - sign * inv.lines.reduce((t, l) => t + value(l), 0) } : e)).filter((e) => e.amount);
     return `${tag('PARTYLEDGERNAME', ledger.get(inv.party.id)?.name || inv.party.name)}${tag('REFERENCE', inv.ref)}<ISINVOICE>Yes</ISINVOICE>${rest.map((e) => entry('LEDGERENTRIES', e, v)).join('')}${lines}`;
   };
 
@@ -522,7 +536,17 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
   const itemMore = (i) => {
     const rate = (p) => `<RATE>${fixed(p)}/${esc(i.unit)}</RATE>`;
     const standard = (name, p) => (p ? list(name, `<DATE>${from}</DATE>${rate(p)}`) : '');
-    const prices = of('pricelist').filter((m) => m.data.itemId === i.id).map((m) => list('FULLPRICELIST', `${tag('PRICELEVEL', m.data.level)}<DATE>${from}</DATE>${list('PRICELEVELLIST', `<DATE>${from}</DATE>${rate(m.data.rate || 0)}${tag('DISCOUNT', m.data.disc)}`)}`)).join('');
+    const levels = new Map();
+    for (const { data: p } of of('pricelist').filter((m) => m.data.itemId === i.id)) {
+      const key = `${p.level}|${p.from || ''}`;
+      levels.set(key, [...(levels.get(key) ?? []), p]);
+    }
+    const prices = [...levels.values()].map((slabs) => {
+      const date = `<DATE>${day(slabs[0].from) || from}</DATE>`;
+      const quantity = (name, n) => (n ? `<${name}>${n} ${esc(i.unit)}</${name}>` : '');
+      slabs.sort((x, y) => (x.minQty || 0) - (y.minQty || 0));
+      return list('FULLPRICELIST', `${tag('PRICELEVEL', slabs[0].level)}${date}${slabs.map((p, n) => list('PRICELEVELLIST', `${date}${quantity('STARTINGFROM', p.minQty)}${quantity('ENDINGAT', slabs[n + 1]?.minQty)}${rate(p.rate || 0)}${tag('DISCOUNT', p.disc)}`)).join('')}`);
+    }).join('');
     const boms = of('bom').filter((m) => m.data.itemId === i.id).map((m) => {
       const parts = Object.keys(m.data).filter((k) => /^c\d+$/.test(k) && item.has(m.data[k]) && Number(m.data[`q${k.slice(1)}`]) > 0).map((k) => {
         const c = item.get(m.data[k]);

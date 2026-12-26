@@ -5,16 +5,23 @@ TallyPrime ke har screen se ek-ek karke milaan NAHI hua, isliye kuch chhoot sakt
 
 A) IS BAAR BAN GAYA
 -------------------
-- XML export: bill-wise, cost centre, bank date, cheque no., BOM, price list,
-  employees, ledger PAN / phone / bank details, custom voucher types
-- GST cess, reverse charge (RCM), composition scheme (Company Settings me)
-- GSTR-9 aur CMP-08 ki working sheet
-- Job work report, comparative report (do period), group company report
-- POS bill me Cash / Card / UPI aur POS Register
-- Invoice PDF: "PDF bhejein" button (phone par share menu se WhatsApp / email,
-  warna PDF download)
-- Naye user role: Data entry (sirf nayi entry), Sales (sirf naya sales bill)
-- Hindi: menu, heading, button aur column ke kuch naam
+- Bill me extra charge (freight, packing), GST ke saath ya bina; Voucher Class
+- Purchase ka extra charge stock ki cost me (landed cost)
+- Manufacturing (Stock Journal) me extra kharch
+- Voucher numbering: prefix, suffix, 0001, har saal / mahine dobara 1 se
+- Print: logo, signature, bank details, terms, chhota format, e-invoice QR
+- Actual aur billed quantity alag
+- Ek POS bill me do payment (jaise Cash + UPI)
+- Price list: quantity slab aur tarikh ke hisaab se
+- TDS apne aap: Journal / Purchase voucher me limit dekhkar poochta hai
+- Challan register, Form 130 / 131 (pehle 16 / 16A) ki working copy
+- Forex gain / loss aur uski journal
+- Kai column wala report (mahina / 3 mahine / saal), Scenario report
+- Group company me closing stock, inter-company balance alag
+- Pay head me slab, formula, overtime; leave types
+- Har user ke liye voucher type band karna aur screen chhupana
+- Bina internet pichhla data dekhna; app kholne par apne aap backup
+- Split company me pending orders ka bacha hua quantity
 
 B) NAHI BAN SAKTA / BAHAR KI CHEEZ CHAHIYE
 ------------------------------------------
@@ -27,50 +34,36 @@ B) NAHI BAN SAKTA / BAHAR KI CHEEZ CHAHIYE
 C) ABHI NAHI BANA
 -----------------
 Tax
-- TDS return file 24Q / 26Q / 27EQ / 27Q (NSDL format aur FVU jaanch)
-- Form 16 / 16A, TDS aur GST challan ka record
-- TDS / TCS apne aap katna
+- TDS return file (FVU / NSDL format); asli Form 130 / 131 TRACES se aate hain
+- Item Invoice par TDS apne aap (sirf Journal / Purchase voucher me hai), TCS apne aap
 Data aur security
 - TDL customisation
-- TallyVault jaisa data encryption (sirf backup file lock hoti hai)
+- TallyVault jaisa online data encryption (sirf backup file lock hoti hai)
 - Data sync (do alag systems ke beech), ODBC / Tally jaisa XML server
-- Har report / voucher type par alag permission
-- Offline (bina internet) chalna, apne aap backup
-Billing
-- Naye bill me freight / packing jaise extra charge
-- Voucher numbering ka prefix / suffix / restart, voucher class
-- Print me logo, terms, signature, e-invoice QR, format badalna
-- Actual aur billed quantity alag
-- Ek POS bill me do tarah ka payment
-- POS alag voucher type nahi hai (bill Sales me save hota hai)
-Stock
-- Purchase ka additional cost (landed cost) stock rate me
-- Manufacturing journal me extra kharch
-- Date ya quantity slab wali price list
-Accounts
-- Foreign currency ka gain / loss apne aap
-- Scenario columns, kai columns wale report (comparative me sirf do period)
-- Group company me inter-company entry hatana aur stock jodna
-Payroll
-- Pay head me slab / formula, leave types, overtime, PT slab
-- Tally se pay head aur attendance import, XML me salary / pay head export
+- Bina internet nayi entry karna
 Dusra
 - Poori app Hindi me aur baaki bhashayein
-- Budget Tally XML se import
-- Purane pending orders split company me le jaana
+- Tally XML se budget, pay head aur attendance import; XML me pay head export
+- POS alag voucher type nahi hai (bill Sales me save hota hai)
 
 D) DHYAN DEIN - SEEMA AUR JAANCH BAAKI
 --------------------------------------
 - XML export / import asli TallyPrime par test NAHI hua. Pehle khali test
   company me import karke Trial Balance milayein.
-- Naye screens browser me click karke test NAHI hue.
+- Naye screens browser me click karke test hue (local par). Asli printer,
+  phone aur Tally ke saath test nahi hue.
+- Chhupayi hui screen ka data us user ke browser me aata hai; sirf screen band
+  hoti hai. Voucher type ki rok server par lagti hai.
+- TDS ki limit aur rate 2026-27 ke aam rate hain. CA se jaanch karwayein.
+- Manufacturing ka extra kharch aur bina GST wala landed cost Tally XML me
+  stock cost ke roop me nahi jaata.
 - Reverse charge bill XML se wapas laane par ledger balance rehte hain,
   par GST report me RCM nahi dikhta.
 - Tally se aaye bill me reverse charge / cess wala edit nahi hota.
 - Composition setting sirf naye bill par lagti hai; purane bill waise rehte hain.
 - Data entry / Sales user ko Edit button dikh sakta hai, par server mana karta hai.
 - POS me Card / UPI pehle Bank ledger me jaata hai.
-- Group company me opening stock shamil nahi.
+- Group company me opening stock ka farak aur aapas ki sales / purchase khud dekhein.
 - Tally bill edit me ek se zyada sales / tax ledger ho to raqam ek ledger me
   aa jaati hai; ek se zyada bill reference / cost centre ka batwara hat jaata hai.
 - Split Company me stock rate paise tak round hota hai.

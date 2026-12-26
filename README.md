@@ -24,6 +24,7 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 - GSTR-2B JSON matching, PF ECR file, salary tax aur gratuity ka andaza, FIFO stock value, password wala backup
 - Cess, reverse charge, composition, GSTR-9 working, job work, comparative, group company, invoice PDF share, Hindi menu
 - Tally XML import / export (bill-wise, cost centre, BOM, price list, employees, item lines aur stock vouchers ke saath), Excel (CSV) import / export, budget CSV import, calculator
+- Bill me extra charge / landed cost, voucher numbering, logo / QR print, price slab, TDS apne aap, forex, scenario, kai column report, per-user permission, offline dekhna
 - Pay heads, attendance, TDS 26Q / 24Q working sheet, Split Company, Tally se aaye item bill ka edit
 
 ## Tally se poora data lana
@@ -67,6 +68,8 @@ site/masters.js                    masters, order / stock vouchers, payroll
 site/reports.js                    Display More Reports
 site/tools.js, tally-xml.js        banking, GST files, import / export, edit log
 site/extras.js, extras-logic.js    POS, GSTR-2B, PF / tax, FIFO, locked backup
+site/advanced.js                   kai column, scenario, forex, TDS certificate, challan
+site/sw.js, qrcode.js              offline copy, QR (qrcode-generator, MIT)
 site/importer.js                   bade data ka parts me upload
 site/books.js                      accounting rules (browser + API dono)
 functions/api/[[path]].js          API: login, session, ledgers, vouchers

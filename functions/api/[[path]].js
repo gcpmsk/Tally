@@ -16,6 +16,7 @@ import {
   MAX_PAISE,
   VOUCHER_TYPES,
   computeInvoice,
+  series,
 } from '../../site/books.js';
 
 const SESSION_SECONDS = 7 * 24 * 60 * 60;
@@ -55,6 +56,8 @@ const SCHEMA = [
   // Each extra company has its own row in users (which cannot log in).
   'CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS audit (user_id TEXT NOT NULL, at INTEGER NOT NULL, email TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL)',
+  // What one member may not use: { types: [voucher types], views: [screens] }.
+  'CREATE TABLE IF NOT EXISTS rights (user_id TEXT PRIMARY KEY, data TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS imports (user_id TEXT PRIMARY KEY, at INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS idx_audit_user ON audit(user_id, at)',
   'CREATE INDEX IF NOT EXISTS idx_vouchers_user ON vouchers(user_id, date)',
@@ -138,10 +141,10 @@ function readToken(request, url) {
 
 /** `books` is whose data this login works on; `role` is what it may do there. */
 const USER_SQL = `SELECT u.id, u.email, COALESCE(o.company, u.company) AS company,
-    COALESCE(m.owner_id, u.id) AS books, COALESCE(m.role, 'owner') AS role
-  FROM users u LEFT JOIN members m ON m.user_id = u.id LEFT JOIN users o ON o.id = m.owner_id`;
+    COALESCE(m.owner_id, u.id) AS books, COALESCE(m.role, 'owner') AS role, r.data AS rights
+  FROM users u LEFT JOIN members m ON m.user_id = u.id LEFT JOIN rights r ON r.user_id = u.id LEFT JOIN users o ON o.id = m.owner_id`;
 
-const publicUser = ({ email, company, role }) => ({ email, company, role });
+const publicUser = ({ email, company, role, rights }) => ({ email, company, role, rights: JSON.parse(rights || '{}') });
 
 async function currentUser({ db, request, url }) {
   const token = readToken(request, url);
@@ -239,7 +242,7 @@ function voucherInput(body) {
 
 /** Extra voucher details (cheque, cost centre, bill ref, TDS, payroll, …). */
 const META_KEYS = ['chequeNo', 'bankDate', 'billRef', 'costCentre', 'optional', 'postDated', 'currency', 'fxRate', 'fxAmount',
-  'irn', 'ackNo', 'ewayNo', 'vehicle', 'distance', 'tds', 'payroll', 'voucherNo', 'voucherType', 'reference', 'refDate', 'bills', 'costs'];
+  'irn', 'ackNo', 'ewayNo', 'vehicle', 'distance', 'tds', 'payroll', 'voucherNo', 'voucherType', 'reference', 'refDate', 'bills', 'costs', 'signedQr', 'fxAdjust'];
 
 function metaInput(value) {
   const meta = {};
@@ -417,6 +420,26 @@ const insertEntries = (db, userId, voucherId, entries) =>
     )
     .bind(voucherId, userId, JSON.stringify(entries));
 
+/** Statements that add a voucher with the next number of its series; `label` must run after the details are saved. */
+async function newVoucherRow(db, books, id, type, date, narration) {
+  const setup = await db.prepare("SELECT data FROM masters WHERE user_id = ? AND kind = 'numbering' AND name = ?").bind(books, type).first();
+  const s = series(setup ? JSON.parse(setup.data) : {}, date);
+  const insert = db
+    .prepare(
+      `INSERT INTO vouchers (id, user_id, type, number, date, narration)
+       SELECT ?1, ?2, ?3, MAX(COALESCE(MAX(number), 0) + 1, ?6), ?4, ?5 FROM vouchers WHERE user_id = ?2 AND type = ?3 AND date BETWEEN ?7 AND ?8`,
+    )
+    .bind(id, books, type, date, narration, s.start, s.from, s.to);
+  const label = db
+    .prepare(
+      `INSERT INTO voucher_meta (voucher_id, user_id, data)
+       SELECT id, user_id, json_object('voucherNo', ?2 || printf('%0*d', ?3, number) || ?4) FROM vouchers WHERE id = ?1
+       ON CONFLICT(voucher_id) DO UPDATE SET data = json_set(voucher_meta.data, '$.voucherNo', json_extract(excluded.data, '$.voucherNo'))`,
+    )
+    .bind(id, s.prefix, s.width || 1, s.suffix);
+  return { insert, label: setup ? [label] : [] };
+}
+
 async function createVoucher({ db, user, body }) {
   const { type, date, narration, entries, meta } = voucherInput(body);
 
@@ -424,16 +447,8 @@ async function createVoucher({ db, user, body }) {
 
   const id = crypto.randomUUID();
   // batch() is a single transaction: the voucher and all its lines, or nothing.
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO vouchers (id, user_id, type, number, date, narration)
-         SELECT ?1, ?2, ?3, COALESCE(MAX(number), 0) + 1, ?4, ?5 FROM vouchers WHERE user_id = ?2 AND type = ?3`,
-      )
-      .bind(id, user.books, type, date, narration),
-    insertEntries(db, user.books, id, entries),
-    saveMeta(db, user.books, id, meta),
-  ]);
+  const { insert, label } = await newVoucherRow(db, user.books, id, type, date, narration);
+  await db.batch([insert, insertEntries(db, user.books, id, entries), saveMeta(db, user.books, id, meta), ...label]);
   return json({ id }, 201);
 }
 
@@ -584,14 +599,32 @@ async function invoiceInput({ db, user, body, id }) {
       fail(400, 'Quantity, rate, discount aur GST sahi daalein.');
     }
     const { hsn, unit } = JSON.parse(item.data);
-    return { itemId: item.id, name: item.name, hsn, unit, qty: l.qty, rate: l.rate, disc, gst: noTax ? 0 : l.gst, cessRate, ...lotInput(l) };
+    const billed = l.billed ?? l.qty;
+    if (!isQty(billed)) fail(400, 'Billed quantity galat hai.');
+    return { itemId: item.id, name: item.name, hsn, unit, qty: l.qty, ...(billed !== l.qty && { billed }), rate: l.rate, disc, gst: noTax ? 0 : l.gst, cessRate, ...lotInput(l) };
   });
   const reverse = body.reverse === true && !noTax;
-  const totals = computeInvoice(lines, body.interstate === true, reverse);
+  const wanted = Array.isArray(body.extras) ? body.extras : [];
+  if (wanted.length > 20) fail(400, 'Extra charges bahut zyada hain.');
+  const own = new Map(wanted.length ? (await db.prepare('SELECT id, name FROM ledgers WHERE user_id = ?').bind(user.books).all()).results.map((l) => [l.id, l.name]) : []);
+  const extras = wanted.map((x) => {
+    if (!own.has(x?.ledgerId) || x.ledgerId === party.id || !isMoney(x.amount) || !x.amount) fail(400, 'Extra charge me ledger aur amount sahi daalein.');
+    return { ledgerId: x.ledgerId, name: own.get(x.ledgerId), amount: x.amount, ...(x.taxed === true && { taxed: true }) };
+  });
+  const totals = computeInvoice(lines, body.interstate === true, reverse, extras);
   if (totals.total <= 0 || totals.total > MAX_PAISE) fail(400, 'Invoice total galat hai.');
   const tracking = text(body.tracking ?? '', 'Note', { min: 0, max: 40 });
   const invoice = { kind: body.kind, party, ref, tracking, interstate: body.interstate === true, ...totals,
-    ...(reverse && { reverse }), ...(composition && (noTax ? { composition: true } : { noItc: true })), ...(['Cash', 'Card', 'UPI'].includes(body.pos) && { pos: body.pos }) };
+    ...(reverse && { reverse }), ...(composition && (noTax ? { composition: true } : { noItc: true })), ...(['Cash', 'Card', 'UPI'].includes(body.pos) && { pos: body.pos }), ...(extras.length && { extras }) };
+  if (Array.isArray(body.payments) && body.payments.length) {
+    const ledgers = new Set((await db.prepare('SELECT id FROM ledgers WHERE user_id = ?').bind(user.books).all()).results.map((l) => l.id));
+    const payments = body.payments.slice(0, 5).map((p) => {
+      if (!['Cash', 'Card', 'UPI'].includes(p?.mode) || !ledgers.has(p.ledgerId) || !isMoney(p.amount) || !p.amount) fail(400, 'Payment sahi daalein.');
+      return { mode: p.mode, ledgerId: p.ledgerId, amount: p.amount };
+    });
+    if (kind.type !== 'Sales' || payments.reduce((t, p) => t + p.amount, 0) !== totals.total) fail(400, 'Payment ka jod bill ke total ke barabar nahi hai.');
+    invoice.payments = payments;
+  }
   return { kind, date: body.date, narration, invoice };
 }
 
@@ -609,7 +642,11 @@ async function invoiceEntries(db, userId, kind, invoice) {
   // A Tally bill goes back to the ledgers it came with.
   const own = invoice.imported ? new Set((await db.prepare('SELECT id FROM ledgers WHERE user_id = ?').bind(userId).all()).results.map((l) => l.id)) : null;
   const side = kind.partyDr ? 1 : -1;
-  const entries = [{ ledgerId: invoice.party.id, amount: side * invoice.total }];
+  const entries = invoice.payments
+    ? invoice.payments.map(({ ledgerId, amount }) => ({ ledgerId, amount: side * amount }))
+    : [{ ledgerId: invoice.party.id, amount: side * invoice.total }];
+  const extras = invoice.extras ?? [];
+  const taxedExtras = extras.reduce((t, x) => t + (x.taxed ? x.amount : 0), 0);
   const post = async (name, group, amount, mapped) => {
     if (amount) entries.push({ ledgerId: own?.has(mapped) ? mapped : await namedLedger(db, userId, name, group), amount });
   };
@@ -617,12 +654,13 @@ async function invoiceEntries(db, userId, kind, invoice) {
   const input = kind.tax === 'Input';
   // Composition dealers get no input credit, so purchase tax is part of the cost.
   const cost = invoice.noItc ? taxes.reduce((t, k) => t + (invoice[k] || 0), 0) : 0;
-  await post(kind.ledger, kind.group, -side * (invoice.taxable + cost), invoice.ledgers?.goods);
+  await post(kind.ledger, kind.group, -side * (invoice.taxable - taxedExtras + cost), invoice.ledgers?.goods);
   for (const tax of taxes) {
     const value = invoice[tax] || 0;
     if (!invoice.noItc && !(invoice.reverse && !input)) await post(`${kind.tax} ${tax.toUpperCase()}`, 'Duties & Taxes', -side * value, invoice.ledgers?.[tax]);
     if (invoice.reverse && input) await post(`RCM ${tax.toUpperCase()}`, 'Duties & Taxes', side * value);
   }
+  for (const x of extras) entries.push({ ledgerId: x.ledgerId, amount: -side * x.amount });
   if (invoice.imported) entries.push(...invoice.charges.map(({ ledgerId, amount }) => ({ ledgerId, amount })));
   else await post('Round Off', 'Indirect Expenses', -side * invoice.roundOff);
   return entries;
@@ -632,6 +670,7 @@ async function invoiceEntries(db, userId, kind, invoice) {
 function keepImported(kind, invoice, prior) {
   if (!prior.ledgers) fail(409, 'Ye purana Tally import hai — edit ke liye nayi company me dobara import karein.');
   if (invoice.reverse || invoice.cess || invoice.noItc || invoice.composition) fail(409, 'Tally bill me reverse charge / cess / composition edit nahi hota.');
+  if (invoice.extras || invoice.payments) fail(409, 'Tally bill me extra charge yahan nahi judta.');
   const side = kind.partyDr ? 1 : -1;
   const charges = prior.charges ?? [];
   const other = -side * charges.reduce((t, c) => t + c.amount, 0);
@@ -667,14 +706,10 @@ async function saveInvoice(ctx) {
   const entries = await invoiceEntries(db, user.books, kind, invoice);
   await rejectForeignLedgers(db, user.books, entries);
   const meta = invoice.imported ? await altered(db, user.books, voucherId, invoice.party.id, entries[0].amount) : null;
+  const fresh = id ? { label: [] } : await newVoucherRow(db, user.books, voucherId, kind.type, date, narration);
   const header = id
     ? db.prepare('UPDATE vouchers SET date = ?, narration = ? WHERE id = ? AND user_id = ?').bind(date, narration, id, user.books)
-    : db
-        .prepare(
-          `INSERT INTO vouchers (id, user_id, type, number, date, narration)
-           SELECT ?1, ?2, ?3, COALESCE(MAX(number), 0) + 1, ?4, ?5 FROM vouchers WHERE user_id = ?2 AND type = ?3`,
-        )
-        .bind(voucherId, user.books, kind.type, date, narration);
+    : fresh.insert;
   await db.batch([
     header,
     db.prepare('DELETE FROM entries WHERE voucher_id = ? AND user_id = ?').bind(voucherId, user.books),
@@ -683,6 +718,7 @@ async function saveInvoice(ctx) {
       .prepare('INSERT OR REPLACE INTO invoices (voucher_id, user_id, data) VALUES (?, ?, ?)')
       .bind(voucherId, user.books, JSON.stringify(invoice)),
     ...(meta ? [saveMeta(db, user.books, voucherId, meta)] : []),
+    ...fresh.label,
   ]);
   return json({ id: voucherId }, id ? 200 : 201);
 }
@@ -704,10 +740,10 @@ async function saveProfile({ db, user, body }) {
 
 async function listMembers({ db, user }) {
   const rows = await db
-    .prepare('SELECT u.id, u.email, m.role FROM members m JOIN users u ON u.id = m.user_id WHERE m.owner_id = ? ORDER BY u.email')
+    .prepare('SELECT u.id, u.email, m.role, r.data AS rights FROM members m JOIN users u ON u.id = m.user_id LEFT JOIN rights r ON r.user_id = u.id WHERE m.owner_id = ? ORDER BY u.email')
     .bind(user.owner)
     .all();
-  return json({ members: rows.results });
+  return json({ members: rows.results.map((m) => ({ ...m, rights: JSON.parse(m.rights || '{}') })) });
 }
 
 async function createMember({ db, user, body }) {
@@ -726,12 +762,30 @@ async function createMember({ db, user, body }) {
   return json({ id }, 201);
 }
 
+/** Voucher types are refused by the server; hidden screens are only left out of the menus. */
+async function saveRights({ db, user, body, id }) {
+  if (!(await db.prepare('SELECT 1 FROM members WHERE user_id = ? AND owner_id = ?').bind(id, user.owner).first())) fail(404, 'User nahi mila.');
+  const list = (value) => (Array.isArray(value) ? value.filter((x) => typeof x === 'string' && x.length <= 40).slice(0, 100) : []);
+  const types = list(body.types).filter((t) => VOUCHER_TYPES.includes(t) || Object.hasOwn(DOC_TYPES, t));
+  await db.prepare('INSERT OR REPLACE INTO rights (user_id, data) VALUES (?, ?)').bind(id, JSON.stringify({ types, views: list(body.views) })).run();
+  return json({ ok: true });
+}
+
+async function rejectBlockedType({ db, user, body, id }, resource) {
+  const { types = [] } = JSON.parse(user.rights || '{}');
+  if (!types.length || !['vouchers', 'invoices', 'docs', 'meta'].includes(resource)) return;
+  const old = id && (await db.prepare('SELECT type FROM vouchers WHERE id = ? AND user_id = ?').bind(id, user.books).first());
+  const asked = resource === 'invoices' ? INVOICE_KINDS[body.kind]?.type : body.type;
+  if (types.includes(old?.type) || types.includes(asked)) fail(403, 'Is voucher type ki permission nahi hai.');
+}
+
 async function deleteMember({ db, user, id }) {
   const member = await db.prepare('SELECT 1 FROM members WHERE user_id = ? AND owner_id = ?').bind(id, user.owner).first();
   if (!member) fail(404, 'User nahi mila.');
   await db.batch([
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
     db.prepare('DELETE FROM members WHERE user_id = ?').bind(id),
+    db.prepare('DELETE FROM rights WHERE user_id = ?').bind(id),
     db.prepare('DELETE FROM users WHERE id = ?').bind(id),
   ]);
   return json({ ok: true });
@@ -776,21 +830,20 @@ async function saveDoc({ db, user, body, id }) {
     if (!names.has(l?.itemId) || !isQty(l.qty) || (!counting && !l.qty) || !isMoney(l.rate ?? 0)) fail(400, 'Item, quantity aur rate sahi daalein.');
     return { itemId: l.itemId, name: names.get(l.itemId), qty: l.qty, rate: l.rate ?? 0, dir: l.dir === 'in' ? 'in' : 'out', ...lotInput(l) };
   });
-  const doc = { partyId: String(body.partyId ?? ''), ref: text(body.ref ?? '', 'Ref', { min: 0, max: 40 }), lines };
+  if (!isMoney(body.extraCost ?? 0)) fail(400, 'Extra kharch galat hai.');
+  const doc = { partyId: String(body.partyId ?? ''), ...(body.type === 'Stock Journal' && body.extraCost && { extraCost: body.extraCost }), ref: text(body.ref ?? '', 'Ref', { min: 0, max: 40 }), lines };
   if (id && !(await db.prepare('SELECT 1 FROM vouchers WHERE id = ? AND user_id = ? AND type = ?').bind(id, user.books, body.type).first())) {
     fail(404, 'Voucher nahi mila.');
   }
   const voucherId = id ?? crypto.randomUUID();
+  const fresh = id ? { label: [] } : await newVoucherRow(db, user.books, voucherId, body.type, body.date, narration);
+  const saved = id && (await db.prepare('SELECT data FROM voucher_meta WHERE voucher_id = ? AND user_id = ?').bind(id, user.books).first());
   await db.batch([
     id
       ? db.prepare('UPDATE vouchers SET date = ?, narration = ? WHERE id = ? AND user_id = ?').bind(body.date, narration, id, user.books)
-      : db
-          .prepare(
-            `INSERT INTO vouchers (id, user_id, type, number, date, narration)
-             SELECT ?1, ?2, ?3, COALESCE(MAX(number), 0) + 1, ?4, ?5 FROM vouchers WHERE user_id = ?2 AND type = ?3`,
-          )
-          .bind(voucherId, user.books, body.type, body.date, narration),
-    saveMeta(db, user.books, voucherId, { doc }),
+      : fresh.insert,
+    saveMeta(db, user.books, voucherId, { ...(saved && JSON.parse(saved.data)), doc }),
+    ...fresh.label,
   ]);
   return json({ id: voucherId }, id ? 200 : 201);
 }
@@ -804,7 +857,8 @@ async function updateMeta({ db, user, body, id }) {
   return json({ ok: true });
 }
 
-const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'payhead', 'attendance', 'stockcategory', 'costcategory', 'vouchertype', 'gstsetup'];
+const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'payhead', 'attendance', 'stockcategory', 'costcategory', 'vouchertype', 'gstsetup', 'numbering', 'printsetup', 'tdsnature', 'challan', 'leavetype', 'vchclass'];
+const OWNER_KINDS = ['gstsetup', 'numbering', 'printsetup'];
 
 function masterInput(body) {
   if (!MASTER_KINDS.includes(body.kind)) fail(400, 'Master type galat hai.');
@@ -816,7 +870,7 @@ function masterInput(body) {
 
 async function saveMaster({ db, user, body, id }) {
   const { kind, name, data } = masterInput(body);
-  if (kind === 'gstsetup' && user.role !== 'owner') fail(403, 'Sirf Owner badal sakta hai.');
+  if (OWNER_KINDS.includes(kind) && user.role !== 'owner') fail(403, 'Sirf Owner badal sakta hai.');
   const clash = await db
     .prepare('SELECT 1 FROM masters WHERE user_id = ? AND kind = ? AND name = ? AND id <> ?')
     .bind(user.books, kind, name, id ?? '')
@@ -1036,6 +1090,7 @@ const PRIVATE_ROUTES = {
   'POST members': createMember,
   'DELETE members/:id': deleteMember,
   'PUT members/:id': resetMember,
+  'PUT rights/:id': saveRights,
   'POST docs': saveDoc,
   'PUT docs/:id': saveDoc,
   'PUT meta/:id': updateMeta,
@@ -1052,7 +1107,7 @@ const PRIVATE_ROUTES = {
 /** Owner: everything. Staff: enter and edit. Entry: new vouchers only. Sales: new sales bills only. Viewer: read only. */
 function authorize(role, method, resource, body) {
   if (resource === 'password') return;
-  const ownerOnly = ['members', 'profile', 'companies', 'audit', 'restore', 'import'].includes(resource) || method === 'DELETE';
+  const ownerOnly = ['members', 'rights', 'profile', 'companies', 'audit', 'restore', 'import'].includes(resource) || method === 'DELETE';
   const creates = method === 'POST' && ((role === 'entry' && ['vouchers', 'invoices', 'docs'].includes(resource)) || (role === 'sales' && resource === 'invoices' && body.kind === 'sales'));
   if (role !== 'owner' && (ownerOnly || !(method === 'GET' || role === 'staff' || creates))) fail(403, 'Aapko iski permission nahi hai.');
 }
@@ -1103,6 +1158,7 @@ export async function onRequest({ request, env }) {
         if (!row) fail(403, 'Ye company aapki nahi hai.', 'bad_company');
         Object.assign(user, { books: company, company: row.company });
       }
+      if (request.method !== 'GET') await rejectBlockedType(ctx, resource);
       // Import batches are logged once, when the import finishes.
       if (request.method !== 'GET' && resource !== 'password' && !(resource === 'import' && ctx.body.phase !== 'finish')) {
         const before = id && ['vouchers', 'invoices', 'docs', 'meta'].includes(resource) ? await snapshot(env.DB, user.books, id) : null;

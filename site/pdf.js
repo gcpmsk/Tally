@@ -39,7 +39,7 @@ const W = 1240;
 const H = 1754;
 
 /** { head: [], party: [], rows: [[item, hsn, qty, rate, gst, amount]], totals: [[label, value]], notes: [] } */
-export function drawInvoice({ head, party, rows, totals, notes }) {
+export function drawInvoice({ head, party, rows, totals, notes, logo, sign, qr, signer = '' }) {
   const pages = [];
   let canvas;
   let ctx;
@@ -70,11 +70,18 @@ export function drawInvoice({ head, party, rows, totals, notes }) {
       .forEach(([x, max, right], i) => text(cells[i], x, { size: 22, bold, right, max }));
     y += 34;
   };
+  /** Picture fitted in a box with its right edge at the margin. */
+  const picture = (image, top, size, right = 1170) => {
+    const scale = Math.min(size / image.width, size / image.height);
+    ctx.drawImage(image, right - image.width * scale, top, image.width * scale, image.height * scale);
+  };
   page();
+  if (logo) picture(logo, 60, 170);
+  if (qr) picture(qr, 50, 250, logo ? 980 : 1170);
   head.forEach((t, i) => line(t, i < 2 ? { size: i ? 36 : 28, bold: true } : {}, i < 2 ? 46 : 34));
   y += 16;
   party.forEach((t, i) => line(t, { bold: i === 0 }));
-  y += 20;
+  y = Math.max(y + 20, qr ? 345 : logo ? 275 : 0); // the table starts below the pictures
   row(['Item', 'HSN', 'Qty', 'Rate', 'GST', 'Amount'], true);
   rows.forEach((r) => row(r));
   y += 16;
@@ -86,6 +93,10 @@ export function drawInvoice({ head, party, rows, totals, notes }) {
   });
   y += 16;
   notes.forEach((t) => line(t, { size: 22 }));
+  if (y > H - 260) page();
+  if (sign) picture(sign, y, 140);
+  y += sign ? 175 : 60;
+  text(signer, 1170, { size: 22, right: true });
   finish();
   return pages;
 }

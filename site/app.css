@@ -248,3 +248,12 @@ details.group { border-bottom: 1px solid #ccc; padding: 4px 0; }
 details.group > summary { cursor: pointer; }
 .group-total { float: right; display: inline-flex; gap: 24px; font-variant-numeric: tabular-nums; }
 @media print { .group-total { float: right; } }
+
+/* bill pictures and the short print format */
+.invoice-pictures { float: right; display: flex; gap: 0.5rem; }
+.invoice-pictures img { max-width: 7rem; max-height: 7rem; }
+.invoice-pictures .qr { max-width: 9rem; max-height: 9rem; image-rendering: pixelated; }
+.invoice .sign { max-width: 9rem; max-height: 4rem; }
+.invoice.compact { font-size: 0.8rem; }
+.invoice.compact td, .invoice.compact th { padding: 0.15rem 0.3rem; }
+textarea { width: 100%; font: inherit; }

@@ -1,5 +1,6 @@
 /** Split company: balances before `from` become openings, later vouchers move across. */
-import { GROUPS, NON_BOOK_TYPES, balances, movements, stockSummary } from './books.js';
+import { pendingOrders } from './more-logic.js';
+import { GROUPS, NON_BOOK_TYPES, balances, movements, numberOf, stockSummary } from './books.js';
 
 const dayBefore = (iso) => new Date(Date.parse(iso) - 86_400_000).toISOString().slice(0, 10);
 const round3 = (n) => Math.round(n * 1000) / 1000;
@@ -55,5 +56,11 @@ export function splitBooks({ profile, ledgers, items, masters, vouchers }, from,
     return { ...m, data: { ...m.data, openBills: [...bills.values()].filter((b) => b.amount) } };
   });
 
-  return { profile, ledgers: newLedgers, items: newItems, masters: newMasters, vouchers: vouchers.filter((v) => v.date >= from) };
+  // Orders still open keep their own date and number, for the quantity left.
+  const open = ['Sales Order', 'Purchase Order'].flatMap((type) => {
+    const rows = pendingOrders(earlier, type).filter((o) => o.pending > 0);
+    return [...new Set(rows.map((o) => o.v))].map((v) => ({ ...v, doc: { ...v.doc, ref: v.doc.ref || numberOf(v), lines: rows.filter((o) => o.v === v).map((o) => ({ ...o.line, qty: o.pending })) } }));
+  });
+
+  return { profile, ledgers: newLedgers, items: newItems, masters: newMasters, vouchers: [...open, ...vouchers.filter((v) => v.date >= from)] };
 }

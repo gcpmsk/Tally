@@ -8,6 +8,7 @@ export function extraViews(ui, masters) {
 
   let cart = [];
   let mode = 'Cash';
+  const second = { mode: '', amount: '' };
   let receipt = null;
   let matched = null;
   let month = '';
@@ -40,9 +41,18 @@ export function extraViews(ui, masters) {
       if (!cart.length) throw new Error('Pehle item jodein.');
       const cash = state.ledgers.find((l) => l.group === (mode === 'Cash' ? 'Cash-in-Hand' : 'Bank Accounts'));
       if (!cash) throw new Error(mode === 'Cash' ? 'Cash ledger banayein.' : 'Bank ledger banayein.');
-      await api('POST', 'invoices', { kind: 'sales', date: today(), partyId: cash.id, lines: cart, interstate: false, narration: `POS ${mode}`, ref: '', tracking: '', pos: mode });
+      let payments;
+      const part = second.mode ? toPaise(second.amount || '0') : 0;
+      if (part === null || (second.mode && (part <= 0 || part >= totals.total))) throw new Error('Doosre payment ka amount bill se kam aur sahi daalein.');
+      if (part) {
+        const other = state.ledgers.find((l) => l.group === (second.mode === 'Cash' ? 'Cash-in-Hand' : 'Bank Accounts'));
+        if (!other) throw new Error(second.mode === 'Cash' ? 'Cash ledger banayein.' : 'Bank ledger banayein.');
+        payments = [{ mode, ledgerId: cash.id, amount: totals.total - part }, { mode: second.mode, ledgerId: other.id, amount: part }];
+      }
+      await api('POST', 'invoices', { payments, kind: 'sales', date: today(), partyId: cash.id, lines: cart, interstate: false, narration: `POS ${mode}`, ref: '', tracking: '', pos: mode });
       receipt = { lines: cart.map((l) => ({ ...l, name: name(l.itemId) })), totals };
       cart = [];
+      Object.assign(second, { mode: '', amount: '' });
       await loadBooks();
       toast('Bill save ho gaya.');
       render();
@@ -59,6 +69,9 @@ export function extraViews(ui, masters) {
       field('Cash mila', { inputmode: 'decimal', oninput: (e) => { const paid = toPaise(e.target.value || '0'); change.textContent = paid >= totals.total && totals.total ? `Wapas dein: ${rupees(paid - totals.total)}` : ''; } }),
       change,
       h('label', { class: 'field' }, h('span', {}, 'Payment'), h('select', { value: mode, onchange: (e) => (mode = e.target.value) }, ['Cash', 'Card', 'UPI'].map((m) => h('option', { value: m }, m)))),
+      h('div', { class: 'row' },
+        h('label', { class: 'field' }, h('span', {}, 'Doosra payment (chahein to)'), h('select', { value: second.mode, onchange: (e) => (second.mode = e.target.value) }, ['', 'Cash', 'Card', 'UPI'].map((m) => h('option', { value: m }, m || '—')))),
+        field('Doosre se kitna', { inputmode: 'decimal', value: second.amount, oninput: (e) => (second.amount = e.target.value) })),
       save,
       receipt && h('article', { class: 'card invoice receipt' }, h('strong', {}, state.company), h('div', { class: 'small' }, showDate(today())),
         table([col('Item'), num('Qty'), num('Amount')], receipt.lines.map((l) => [l.name, l.qty, rupees(Math.round(l.qty * l.rate))]),
@@ -138,7 +151,7 @@ export function extraViews(ui, masters) {
   ];
 
   return {
-    reset() { cart = []; receipt = null; matched = null; month = ''; },
+    reset() { cart = []; Object.assign(second, { mode: '', amount: '' }); receipt = null; matched = null; month = ''; },
     view(key) {
       const list = LIST.filter((l) => !l[3] || state.user.role !== 'viewer');
       const found = list.find(([k]) => k === key);

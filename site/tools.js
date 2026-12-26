@@ -1,5 +1,5 @@
 /** Utilities: companies, banking, GST files, import / export, audit log, calculator. */
-import { GROUPS, NON_BOOK_TYPES, balances, calculate, formatDrCr, toPaise, amountInWords } from './books.js';
+import { GROUPS, NON_BOOK_TYPES, balances, calculate, formatDrCr, numberOf, toPaise, amountInWords } from './books.js';
 import { fromTallyXml, toTallyXml } from './tally-xml.js';
 import { freshIds, upload } from './importer.js';
 import { splitBooks } from './split.js';
@@ -110,7 +110,7 @@ export function toolViews(ui) {
       h('label', { class: 'field' }, h('span', {}, 'Bank'), h('select', { value: bank, onchange: (e) => { bank = e.target.value; render(); } }, banks.map((b) => h('option', { value: b.id }, b.name)))),
       fileInput('Bank statement CSV se auto-match (date, amount; nikasi me minus)', '.csv', match),
       table([col('Tarikh'), col('Voucher'), col('Cheque / UTR'), num('Deposit'), num('Withdrawal'), col('Bank date')], rows.map(({ v, amount }) => [
-        showDate(v.date), h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.number}`), v.meta?.chequeNo ?? '', amount > 0 ? rupees(amount) : '', amount < 0 ? rupees(-amount) : '',
+        showDate(v.date), h('a', { href: `#voucher/${v.id}` }, `${v.type} #${numberOf(v)}`), v.meta?.chequeNo ?? '', amount > 0 ? rupees(amount) : '', amount < 0 ? rupees(-amount) : '',
         h('input', { type: 'date', value: v.meta?.bankDate ?? '', onchange: (e) => run(e.target, async () => { await mark(v, e.target.value); await loadBooks(); render(); }) })])),
       h('p', { class: 'result' }, `Books balance: ${formatDrCr(book)} · Bank me abhi nahi dikha: ${formatDrCr(uncleared)} · Bank balance: ${formatDrCr(book - uncleared)}`),
     ];
@@ -128,33 +128,35 @@ export function toolViews(ui) {
       document.body.append(box);
       box.showModal();
     };
-    return table([col('Tarikh'), col('Payment'), col('Cheque no.'), num('')], list.map((v) => [showDate(v.date), `#${v.number}`, v.meta?.chequeNo ?? '', h('button', { class: 'btn small', onclick: () => print(v) }, 'Cheque print')]));
+    return table([col('Tarikh'), col('Payment'), col('Cheque no.'), num('')], list.map((v) => [showDate(v.date), `#${numberOf(v)}`, v.meta?.chequeNo ?? '', h('button', { class: 'btn small', onclick: () => print(v) }, 'Cheque print')]));
   }
 
   /* ── e-invoice / e-way bill / GSTR-1 ── */
   const gstDocs = () => state.vouchers.filter((v) => v.invoice && ['sales', 'credit_note'].includes(v.invoice.kind));
   const seller = () => ({ Gstin: state.profile.gstin, LglNm: state.company, Addr1: state.profile.address || '-', Loc: state.profile.address || '-', Pin: pin(state.profile.address), Stcd: stcd(state.profile.gstin) });
 
+  const untaxed = (i) => (i.extras ?? []).reduce((t, x) => t + (x.taxed ? 0 : x.amount), 0);
+
   function eInvoice(v) {
     const i = v.invoice;
     if (!state.profile.gstin || !i.party.gstin) throw new Error('Company aur party dono ka GSTIN chahiye (e-invoice B2B ke liye).');
     return [{
       Version: '1.1', TranDtls: { TaxSch: 'GST', SupTyp: 'B2B', RegRev: i.reverse ? 'Y' : 'N' },
-      DocDtls: { Typ: i.kind === 'credit_note' ? 'CRN' : 'INV', No: String(v.number), Dt: ddmmyyyy(v.date) },
+      DocDtls: { Typ: i.kind === 'credit_note' ? 'CRN' : 'INV', No: numberOf(v), Dt: ddmmyyyy(v.date) },
       SellerDtls: seller(),
       BuyerDtls: { Gstin: i.party.gstin, LglNm: i.party.name, Pos: stcd(i.party.gstin), Addr1: i.party.address || '-', Loc: i.party.address || '-', Pin: pin(i.party.address), Stcd: stcd(i.party.gstin) },
-      ItemList: i.lines.map((l, n) => ({ SlNo: String(n + 1), PrdDesc: l.name, IsServc: l.hsn.startsWith('99') ? 'Y' : 'N', HsnCd: l.hsn, Qty: l.qty, Unit: l.unit.toUpperCase().slice(0, 3), UnitPrice: r2(l.rate), TotAmt: r2(l.qty * l.rate), Discount: r2(l.qty * l.rate - l.taxable), AssAmt: r2(l.taxable), GstRt: l.gst, CgstAmt: r2(l.cgst), SgstAmt: r2(l.sgst), IgstAmt: r2(l.igst), CesRt: l.cessRate || 0, CesAmt: r2(l.cess || 0), TotItemVal: r2(l.taxable + l.cgst + l.sgst + l.igst + (l.cess || 0)) })),
-      ValDtls: { AssVal: r2(i.taxable), CgstVal: r2(i.cgst), SgstVal: r2(i.sgst), IgstVal: r2(i.igst), CesVal: r2(i.cess || 0), RndOffAmt: r2(i.roundOff), TotInvVal: r2(i.total) },
+      ItemList: i.lines.map((l) => ({ l, q: l.billed || l.qty, gross: (l.billed ?? l.qty) * l.rate + (l.addl || 0) })).map(({ l, q, gross }, n) => ({ SlNo: String(n + 1), PrdDesc: l.name, IsServc: l.hsn.startsWith('99') ? 'Y' : 'N', HsnCd: l.hsn, Qty: q, Unit: l.unit.toUpperCase().slice(0, 3), UnitPrice: r2(gross / q), TotAmt: r2(gross), Discount: r2(gross - l.taxable), AssAmt: r2(l.taxable), GstRt: l.gst, CgstAmt: r2(l.cgst), SgstAmt: r2(l.sgst), IgstAmt: r2(l.igst), CesRt: l.cessRate || 0, CesAmt: r2(l.cess || 0), TotItemVal: r2(l.taxable + l.cgst + l.sgst + l.igst + (l.cess || 0)) })),
+      ValDtls: { AssVal: r2(i.taxable), CgstVal: r2(i.cgst), SgstVal: r2(i.sgst), IgstVal: r2(i.igst), CesVal: r2(i.cess || 0), OthChrg: r2(untaxed(i)), RndOffAmt: r2(i.roundOff), TotInvVal: r2(i.total) },
     }];
   }
 
   function eWay(v) {
     const i = v.invoice;
     return { version: '1.0.0621', billLists: [{
-      userGstin: state.profile.gstin, supplyType: 'O', subSupplyType: 1, docType: 'INV', docNo: String(v.number), docDate: ddmmyyyy(v.date),
+      userGstin: state.profile.gstin, supplyType: 'O', subSupplyType: 1, docType: 'INV', docNo: numberOf(v), docDate: ddmmyyyy(v.date),
       fromGstin: state.profile.gstin, fromTrdName: state.company, fromPincode: pin(state.profile.address), fromStateCode: Number(stcd(state.profile.gstin)),
       toGstin: i.party.gstin || 'URP', toTrdName: i.party.name, toPincode: pin(i.party.address), toStateCode: Number(stcd(i.party.gstin || state.profile.gstin)),
-      totalValue: r2(i.taxable), cgstValue: r2(i.cgst), sgstValue: r2(i.sgst), igstValue: r2(i.igst), cessValue: r2(i.cess || 0), totInvValue: r2(i.total),
+      totalValue: r2(i.taxable), cgstValue: r2(i.cgst), sgstValue: r2(i.sgst), igstValue: r2(i.igst), cessValue: r2(i.cess || 0), otherValue: r2(untaxed(i) + i.roundOff), totInvValue: r2(i.total),
       transMode: 1, transDistance: Number(v.meta?.distance || 0), vehicleNo: v.meta?.vehicle || '',
       itemList: i.lines.map((l, n) => ({ itemNo: n + 1, productName: l.name, hsnCode: Number(l.hsn), quantity: l.qty, qtyUnit: l.unit.toUpperCase().slice(0, 3), taxableAmount: r2(l.taxable), cessRate: l.cessRate || 0, sgstRate: i.interstate ? 0 : l.gst / 2, cgstRate: i.interstate ? 0 : l.gst / 2, igstRate: i.interstate ? l.gst : 0 })),
     }] };
@@ -165,8 +167,8 @@ export function toolViews(ui) {
   const gstPortal = (make, name, keys) => [
     h('p', { class: 'muted small' }, 'JSON file banti hai; use sarkari portal par upload karein, phir mila hua number yahan likhein. Portal se seedha connection nahi hai.'),
     table([col('Invoice'), col('Party'), num('Total'), ...keys.map(([, l]) => col(l)), num('')], gstDocs().map((v) => [
-      h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.number}`), v.invoice.party.name, rupees(v.invoice.total), ...keys.map(([k, l]) => edit(v, k, l)),
-      h('button', { class: 'btn small', onclick: () => run(null, async () => json(`${name}-${v.number}.json`, make(v))) }, 'JSON')])),
+      h('a', { href: `#voucher/${v.id}` }, `${v.type} #${numberOf(v)}`), v.invoice.party.name, rupees(v.invoice.total), ...keys.map(([k, l]) => edit(v, k, l)),
+      h('button', { class: 'btn small', onclick: () => run(null, async () => json(`${name}-${numberOf(v).replace(/[^\w-]/g, '_')}.json`, make(v))) }, 'JSON')])),
   ];
 
   function gstr1() {
@@ -187,7 +189,7 @@ export function toolViews(ui) {
           const map = sign > 0 ? b2b : cdnr;
           const list2 = map.get(i.party.gstin) ?? [];
           const itms = i.lines.map((l, n) => ({ num: n + 1, itm_det: item(l) }));
-          list2.push(sign > 0 ? { inum: String(v.number), idt: ddmmyyyy(v.date).replaceAll('/', '-'), val: r2(i.total), pos: stcd(i.party.gstin), rchrg: i.reverse ? 'Y' : 'N', inv_typ: 'R', itms } : { nt_num: String(v.number), nt_dt: ddmmyyyy(v.date).replaceAll('/', '-'), ntty: 'C', val: r2(i.total), pos: stcd(i.party.gstin), itms });
+          list2.push(sign > 0 ? { inum: numberOf(v), idt: ddmmyyyy(v.date).replaceAll('/', '-'), val: r2(i.total), pos: stcd(i.party.gstin), rchrg: i.reverse ? 'Y' : 'N', inv_typ: 'R', itms } : { nt_num: numberOf(v), nt_dt: ddmmyyyy(v.date).replaceAll('/', '-'), ntty: 'C', val: r2(i.total), pos: stcd(i.party.gstin), itms });
           map.set(i.party.gstin, list2);
         } else for (const l of i.lines) sum(b2cs, `${l.gst}|${i.interstate}`, { rt: l.gst, sply_ty: i.interstate ? 'INTER' : 'INTRA', pos: stcd(state.profile.gstin), typ: 'OE' }, item(l, sign));
       }
@@ -304,7 +306,7 @@ export function toolViews(ui) {
 
   const LIST = [
     ['company', 'Company Select / Create', companies], ['banking', 'Bank Reconciliation', banking], ['cheques', 'Cheque Printing', cheques],
-    ['einvoice', 'e-Invoice', () => gstPortal(eInvoice, 'einvoice', [['irn', 'IRN'], ['ackNo', 'Ack no.']])],
+    ['einvoice', 'e-Invoice', () => gstPortal(eInvoice, 'einvoice', [['irn', 'IRN'], ['ackNo', 'Ack no.'], ['signedQr', 'Signed QR text']])],
     ['eway', 'e-Way Bill', () => gstPortal(eWay, 'ewaybill', [['vehicle', 'Vehicle no.'], ['distance', 'Distance km'], ['ewayNo', 'e-Way bill no.']])],
     ['gstr1', 'GSTR-1 File', gstr1], ['data', 'Import / Export / Backup', data], ['audit', 'Edit Log (Audit Trail)', audit], ['split', 'Split Company', split], ['calculator', 'Calculator', calculator],
   ];

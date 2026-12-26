@@ -1,5 +1,5 @@
 /** Job work, comparative, GSTR-9, composition, POS register and group company reports. */
-import { formatDrCr } from './books.js';
+import { formatDrCr, numberOf } from './books.js';
 import { cmp08, compare, consolidate, gstr9, jobWork, yearBack } from './more-logic.js';
 
 export function addedReports({ state, h, showDate, today, fyStart, toast, render, grid, inRange }) {
@@ -42,8 +42,8 @@ export function addedReports({ state, h, showDate, today, fyStart, toast, render
   const posRegister = (p) => {
     const list = state.vouchers.filter((v) => v.invoice?.pos && inRange(v, p));
     return h('div', {},
-      grid('pos-modes', ['Payment', 'Amount'], ['Cash', 'Card', 'UPI'].map((m) => [m, money(list.filter((v) => v.invoice.pos === m).reduce((t, v) => t + v.invoice.total, 0))])),
-      grid('pos-register', ['Tarikh', 'Bill', 'Payment', 'Amount'], list.map((v) => [showDate(v.date), h('a', { href: `#voucher/${v.id}` }, `#${v.number}`), v.invoice.pos, money(v.invoice.total)])));
+      grid('pos-modes', ['Payment', 'Amount'], ['Cash', 'Card', 'UPI'].map((m) => [m, money(list.flatMap((v) => v.invoice.payments ?? [{ mode: v.invoice.pos, amount: v.invoice.total }]).filter((x) => x.mode === m).reduce((t, x) => t + x.amount, 0))])),
+      grid('pos-register', ['Tarikh', 'Bill', 'Payment', 'Amount'], list.map((v) => [showDate(v.date), h('a', { href: `#voucher/${v.id}` }, `#${numberOf(v)}`), (v.invoice.payments ?? [{ mode: v.invoice.pos }]).map((x) => x.mode).join(' + '), money(v.invoice.total)])));
   };
 
   async function load(ids) {
@@ -62,13 +62,17 @@ export function addedReports({ state, h, showDate, today, fyStart, toast, render
       if (picked.size < 2) return toast('Kam se kam 2 company chunein.', 'bad');
       load([...picked]).then((books) => { group = books; render(); }, (e) => toast(e.message, 'bad'));
     } }, 'Group report banayein');
-    const rows = group ? consolidate(group, p.to || today(), today()) : [];
+    const all2 = group ? consolidate(group, p.to || today(), today()) : [];
+    const rows = all2.filter((r) => !r.inter);
+    const inter = all2.filter((r) => r.inter);
+    const cells = (r) => [r.group, r.name, ...r.amounts.map(formatDrCr), formatDrCr(r.amounts.reduce((t, a) => t + a, 0))];
     return h('div', {},
       all.map((c) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: picked.has(c.id), onchange: (e) => { if (e.target.checked) picked.add(c.id); else picked.delete(c.id); group = null; } }), c.name)),
       button,
-      h('p', { class: 'muted small' }, 'Ek jaise naam + group wale ledger jud jaate hain. Inter-company entry apne aap nahi hatti; opening stock shamil nahi.'),
+      h('p', { class: 'muted small' }, 'Ek jaise naam + group wale ledger jud jaate hain. Jis ledger ka naam dusri company jaisa hai, wo inter-company maan kar alag dikhta hai. Aapas ki sales / purchase khud ghataayein.'),
       group && grid('group-company', ['Group', 'Ledger', ...group.map((b) => b.company), 'Total'],
-        rows.map((r) => [r.group, r.name, ...r.amounts.map(formatDrCr), formatDrCr(r.amounts.reduce((t, a) => t + a, 0))])));
+        rows.map(cells)),
+      inter.length > 0 && [h('h3', {}, 'Inter-company balance (upar shamil nahi)'), grid('inter-company', ['Group', 'Ledger', ...group.map((b) => b.company), 'Farak (0 hona chahiye)'], inter.map(cells))]);
   }
 
   return [['Comparative, Job Work, Group', [

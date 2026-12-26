@@ -12,10 +12,12 @@ import {
   balances,
   formatDrCr,
   formatMoney,
+  numberOf,
   profitAndLoss,
   toPaise,
   trialBalance,
 } from './books.js';
+import { billBase, tdsDue } from './more-logic.js';
 import { businessViews } from './business.js';
 import { classicShell } from './classic.js';
 import { masterViews } from './masters.js';
@@ -144,6 +146,7 @@ function signedOut() {
   masters.reset();
   tools.reset();
   localStorage.removeItem('company');
+  window.caches?.delete('bk-data').catch(() => {}); // the offline copy of the books
   state.filters = { from: '', to: '', type: '' };
 }
 
@@ -290,7 +293,7 @@ const voucherTotal = (v) => v.entries.reduce((total, e) => total + Math.max(e.am
 function voucherRows(vouchers) {
   return vouchers.map((v) => [
     showDate(v.date),
-    h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.meta?.voucherNo || v.number}${v.meta?.optional ? ' (Optional)' : ''}${v.meta?.postDated ? ' (Post-dated)' : ''}`),
+    h('a', { href: `#voucher/${v.id}` }, `${v.type} #${numberOf(v)}${v.meta?.optional ? ' (Optional)' : ''}${v.meta?.postDated ? ' (Post-dated)' : ''}`),
     voucherParticulars(v),
     rupees(voucherTotal(v)),
   ]);
@@ -301,6 +304,7 @@ const voucherHeaders = [col('Tarikh'), col('Voucher'), col('Particulars'), num('
 /* ── home ────────────────────────────────────────────────── */
 
 function figures() {
+  if (['reports/bs', 'reports/pl'].some((k) => hidden().includes(k))) return [];
   const from = state.vouchers.some((v) => v.date < fyStart()) ? fyStart() : '';
   const bal = balances(state.ledgers, state.vouchers);
   const groupTotal = (...groups) =>
@@ -316,7 +320,32 @@ function figures() {
 
 const viewHome = () => [classic.gateway(logout)];
 
+/** Screens and voucher types the owner has closed for this user. */
+const hidden = () => state.user?.rights?.views ?? [];
+const blockedTypes = () => state.user?.rights?.types ?? [];
+
 /* ── voucher entry ───────────────────────────────────────── */
+
+/** On a bill from a party with a TDS nature, offers to cut the TDS that is due. */
+async function offerTds(draft, used) {
+  if (!['Journal', 'Purchase'].includes(draft.type) || draft.id || draft.meta.tds) return;
+  const party = used.find((l) => l.side === 'Cr' && masters.extra('ledgerx', l.ledgerId).tdsNature);
+  const nature = party && masters.of('tdsnature').find((m) => m.name === masters.extra('ledgerx', party.ledgerId).tdsNature);
+  if (!nature) return;
+  const taxes = new Set(state.ledgers.filter((l) => l.group === 'Duties & Taxes').map((l) => l.id));
+  const year = Number(draft.date.slice(0, 4)) - (draft.date.slice(5, 7) < '04' ? 1 : 0);
+  const earlier = state.vouchers.filter((v) => (v.type === 'Journal' || v.type === 'Purchase') && v.date >= `${year}-04-01` && v.date <= draft.date && v.entries.some((e) => e.ledgerId === party.ledgerId && e.amount < 0))
+    .map((v) => ({ amount: billBase(v.entries, party.ledgerId, taxes, v.meta?.tds?.amount), taxed: v.meta?.tds?.amount > 0 }));
+  const bill = billBase(used.map((l) => ({ ledgerId: l.ledgerId, amount: signed(l) })), party.ledgerId, taxes);
+  const { base, tax } = tdsDue(nature.data, bill, earlier);
+  if (!(tax > 0) || tax >= toPaise(party.amount) || !confirm(`${ledgerName(party.ledgerId)}: ${nature.name} par TDS ${rupees(tax)} (${rupees(base)} ka ${nature.data.rate}%) kaatein?`)) return;
+  const ledgerId = await masters.ledgerId('TDS Payable', 'Duties & Taxes');
+  party.amount = ((toPaise(party.amount) - tax) / 100).toFixed(2);
+  const line = { side: 'Cr', ledgerId, amount: (tax / 100).toFixed(2) };
+  draft.lines.push(line);
+  used.push(line);
+  draft.meta.tds = { section: nature.data.section || nature.name, partyId: party.ledgerId, base, rate: nature.data.rate, amount: tax };
+}
 
 const HINTS = {
   Payment: 'Dr = kharcha ya jisko paisa diya · Cr = Cash / Bank',
@@ -487,6 +516,7 @@ function viewVoucher(id) {
           if (used.some((l) => !toPaise(l.amount))) throw new Error('Har line me sahi amount daalein.');
           if (used.length < 2) throw new Error('Kam se kam ek Dr aur ek Cr line chahiye.');
           if (used.reduce((t, l) => t + signed(l), 0) !== 0) throw new Error('Debit aur Credit barabar hone chahiye.');
+          await offerTds(draft, used);
 
           // Imported bill-wise / cost splits no longer apply once the voucher's figures change.
           const old = draft.id && state.allVouchers.find((v) => v.id === draft.id);
@@ -551,7 +581,7 @@ function viewVoucher(id) {
   );
   updateTotals();
 
-  const tabs = VOUCHER_TYPES.map((type) =>
+  const tabs = VOUCHER_TYPES.filter((type) => !blockedTypes().includes(type)).map((type) =>
     h(
       'button',
       {
@@ -565,7 +595,7 @@ function viewVoucher(id) {
   );
 
   return [
-    h('h2', { class: 'screen' }, draft.id ? `Accounting Voucher Alteration — ${draft.type} No. ${draft.number}` : `Accounting Voucher Creation — ${draft.type}`),
+    h('h2', { class: 'screen' }, draft.id ? `Accounting Voucher Alteration — ${draft.type} No. ${numberOf(draft)}` : `Accounting Voucher Creation — ${draft.type}`),
     !draft.id && h('div', { class: 'tabs' }, tabs),
     form,
   ];
@@ -802,7 +832,7 @@ function viewStatement(id) {
       const against = v.entries.filter((e) => Math.sign(e.amount) !== Math.sign(entry.amount)).map((e) => ledgerName(e.ledgerId));
       rows.push([
         showDate(v.date),
-        h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.meta?.voucherNo || v.number}`),
+        h('a', { href: `#voucher/${v.id}` }, `${v.type} #${numberOf(v)}`),
         against.join(', '),
         entry.amount > 0 ? rupees(entry.amount) : '',
         entry.amount < 0 ? rupees(-entry.amount) : '',
@@ -981,7 +1011,8 @@ function render() {
   const focused = shownHash === location.hash ? fields().indexOf(document.activeElement) : -1;
   shownHash = location.hash;
 
-  root.replaceChildren(...classic.frame(VIEWS[view](param, extra), logout));
+  const closed = hidden().includes(view) || hidden().includes(`${view}/${param ?? 'trial'}`);
+  root.replaceChildren(...classic.frame(closed ? [h('p', {}, 'Ye screen Owner ne aapke liye band ki hai.')] : VIEWS[view](param, extra), logout));
   if (focused >= 0) fields()[focused]?.focus();
   else if (view === 'home') root.querySelector('.menu-item')?.focus();
   else if (view === 'voucher') root.querySelector('.page form input')?.focus();
@@ -1031,6 +1062,8 @@ async function boot() {
     if (!state.user) return renderAuth();
     await loadBooks();
     render();
+    if (!navigator.onLine) toast('Internet nahi hai: pichhla data dikh raha hai, save nahi hoga.', 'bad');
+    else biz.autoBackup();
   } catch (err) {
     if (err.code === 'db_not_connected') return renderNoDatabase();
     root.replaceChildren(
@@ -1040,3 +1073,4 @@ async function boot() {
 }
 
 boot();
+navigator.serviceWorker?.register('/sw.js').catch(() => {});

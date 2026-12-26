@@ -1,6 +1,8 @@
 /** "Display More Reports": books, inventory, statutory, payroll and exception reports. */
-import { DOC_TYPES, GROUPS, balances, formatDrCr, formatMoney, movements, outstanding, profitAndLoss, stockSummary, amountInWords } from './books.js';
+import { DOC_TYPES, GROUPS, balances, formatDrCr, formatMoney, movements, numberOf, outstanding, profitAndLoss, stockSummary, amountInWords } from './books.js';
 import { addedReports } from './more.js';
+import { pendingOrders } from './more-logic.js';
+import { advancedReports } from './advanced.js';
 
 export function moreReports(ui, masters) {
   const { state, h, table, col, num, rupees, showDate, today, toast, api, run, loadBooks, render, fyStart, csvButton, download } = ui;
@@ -8,7 +10,7 @@ export function moreReports(ui, masters) {
 
   const ledger = (id) => state.ledgers.find((l) => l.id === id);
   const itemName = (id) => state.items.find((i) => i.id === id)?.name ?? '?';
-  const link = (v) => h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.number}`);
+  const link = (v) => h('a', { href: `#voucher/${v.id}` }, `${v.type} #${numberOf(v)}`);
   const inRange = (v, { from, to }) => (!from || v.date >= from) && (!to || v.date <= to);
   const total = (v) => v.entries.reduce((t, e) => t + Math.max(e.amount, 0), 0);
   const add = (rows, key) => rows.reduce((t, r) => t + r[key], 0);
@@ -149,7 +151,7 @@ export function moreReports(ui, masters) {
       for (const e of [...(v.meta?.bills ?? []), ...v.entries.filter((x) => !allocated.has(x.ledgerId))]) {
         const l = ledger(e.ledgerId);
         if (!['Sundry Debtors', 'Sundry Creditors'].includes(l?.group)) continue;
-        const ref = e.ref || (!v.meta?.bills && v.meta?.billRef) || v.invoice?.ref || (v.invoice ? `${v.type} #${v.number}` : 'On Account');
+        const ref = e.ref || (!v.meta?.bills && v.meta?.billRef) || v.invoice?.ref || (v.invoice ? `${v.type} #${numberOf(v)}` : 'On Account');
         const key = `${l.id}\u0000${ref}`;
         const row = map.get(key) ?? { l, ref, date: v.date, amount: 0 };
         row.amount += e.amount;
@@ -249,25 +251,10 @@ export function moreReports(ui, masters) {
     }));
   }
 
-  /** Order lines less what was delivered / invoiced against the same order number. */
-  function orders(type) {
-    const sales = type === 'Sales Order';
-    const done = new Map();
-    for (const v of state.vouchers) {
-      if (v.type === (sales ? 'Delivery Note' : 'Receipt Note')) for (const l of v.doc.lines) tally(done, `${v.doc.ref}\u0000${l.itemId}`, l.qty);
-      if (v.invoice && !v.invoice.tracking && v.type === (sales ? 'Sales' : 'Purchase')) for (const l of v.invoice.lines) tally(done, `${v.invoice.ref}\u0000${l.itemId}`, l.qty);
-    }
-    return state.vouchers.filter((v) => v.type === type).flatMap((v) => v.doc.lines.map((l) => {
-      const ref = v.doc.ref || `${v.number}`;
-      const key = `${ref}\u0000${l.itemId}`;
-      const used = Math.min(done.get(key) ?? 0, l.qty);
-      done.set(key, (done.get(key) ?? 0) - used);
-      return { v, ref, itemId: l.itemId, ordered: l.qty, used, pending: qty(l.qty - used) };
-    }));
-  }
+  const orders = (type) => pendingOrders(state.vouchers, type);
 
   const orderBook = (type) => grid('orders', ['Tarikh', 'Order', 'Order no.', 'Item', 'Order qty', 'Poora hua', 'Pending'],
-    orders(type).map((o) => [showDate(o.v.date), h('a', { href: `#doc/edit/${o.v.id}` }, `#${o.v.number}`), o.ref, itemName(o.itemId), o.ordered, o.used, o.pending]));
+    orders(type).map((o) => [showDate(o.v.date), h('a', { href: `#doc/edit/${o.v.id}` }, `#${numberOf(o.v)}`), o.ref, itemName(o.itemId), o.ordered, o.used, o.pending]));
 
   /* ── statutory & payroll ── */
 
@@ -364,10 +351,11 @@ export function moreReports(ui, masters) {
       ['stockgroups', 'Stock Group Summary', stockGroups], ['movement', 'Movement Analysis', movement], ['ageing', 'Stock Ageing', ageing],
       ['reorder', 'Reorder Status', reorder],
       ['so', 'Sales Order Outstanding', () => orderBook('Sales Order')], ['po', 'Purchase Order Outstanding', () => orderBook('Purchase Order')],
-      ['stockvouchers', 'Inventory Vouchers Register', (p) => grid('stock-vouchers', ['Tarikh', 'Voucher', 'Ref', 'Items'], state.vouchers.filter((v) => Object.hasOwn(DOC_TYPES, v.type) && inRange(v, p)).map((v) => [showDate(v.date), h('a', { href: `#doc/edit/${v.id}` }, `${v.type} #${v.number}`), v.doc.ref, v.doc.lines.map((l) => `${l.name} × ${l.qty}`).join(', ')]))],
+      ['stockvouchers', 'Inventory Vouchers Register', (p) => grid('stock-vouchers', ['Tarikh', 'Voucher', 'Ref', 'Items'], state.vouchers.filter((v) => Object.hasOwn(DOC_TYPES, v.type) && inRange(v, p)).map((v) => [showDate(v.date), h('a', { href: `#doc/edit/${v.id}` }, `${v.type} #${numberOf(v)}`), v.doc.ref, v.doc.lines.map((l) => `${l.name} × ${l.qty}`).join(', ')]))],
     ]],
     ['Statutory & Payroll', [['tds', 'TDS / TCS Report', tds], ['paysheet', 'Pay Sheet / PF / ESI', paySheet], ['payslips', 'Pay Slips', paySlips], ['tds26q', 'TDS 26Q working', tds26q], ['tds24q', 'TDS 24Q working', tds24q]]],
     ...addedReports({ ...ui, grid, inRange }),
+    ...advancedReports({ ...ui, grid, inRange }, masters),
     ['Exception Reports', [['negative', 'Negative Stock / Cash / Credit', negative], ['optional', 'Optional Vouchers', () => parked('optional')], ['postdated', 'Post-dated Vouchers', () => parked('postDated')]]],
   ];
 

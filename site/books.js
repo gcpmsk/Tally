@@ -223,8 +223,9 @@ export function movements(items, vouchers, to = '') {
       const sign = effect === 'journal' ? (l.dir === 'in' ? 1 : -1) : effect;
       if (!sign) continue;
       const more = share[made.indexOf(l)] ?? 0;
-      const costs = sign > 0 && (l.rate > 0 || more > 0) && (effect === 'journal' || (v.type === 'Receipt Note' && !invoiced.has(v.id)));
-      add(l, sign * l.qty, costs ? Math.round(l.qty * (l.rate || 0)) + more : 0, costs ? l.qty : 0);
+      const costs = sign > 0 && (l.rate > 0 || l.value > 0 || more > 0) && (effect === 'journal' || (v.type === 'Receipt Note' && !invoiced.has(v.id)));
+      // A manufacturing journal gives each item produced its exact share of the cost (`value`).
+      add(l, sign * l.qty, costs ? (l.value ?? Math.round(l.qty * (l.rate || 0))) + more : 0, costs ? l.qty : 0);
     }
   }
   return list;
@@ -274,8 +275,9 @@ export function gstSummary(vouchers, { from = '', to = '' } = {}) {
   const result = { outward: zero(), inward: zero(), rcm: zero(), rows: [], hsn: [] };
   const hsn = new Map();
   for (const v of vouchers) {
-    if (!v.invoice || (from && v.date < from) || (to && v.date > to)) continue;
-    const inv = v.invoice;
+    // An accounting invoice (no items) keeps its GST figures in `meta.acct`.
+    const inv = v.invoice ?? v.meta?.acct;
+    if (!inv || !Object.hasOwn(INVOICE_KINDS, inv.kind) || (from && v.date < from) || (to && v.date > to)) continue;
     const kind = INVOICE_KINDS[inv.kind];
     const outward = kind.tax === 'Output';
     const sign = inv.kind === 'credit_note' || inv.kind === 'debit_note' ? -1 : 1;
@@ -286,12 +288,12 @@ export function gstSummary(vouchers, { from = '', to = '' } = {}) {
       target[key] += sign * (inv[key] || 0);
     }
     if (!outward && inv.reverse) for (const key of Object.keys(target)) result.rcm[key] += sign * (inv[key] || 0);
-    result.rows.push({ voucher: v, sign, outward });
+    result.rows.push({ voucher: v, inv, sign, outward });
     if (!outward) continue;
     for (const l of inv.lines) {
-      const key = `${l.hsn}|${l.gst}`;
-      const row = hsn.get(key) ?? { hsn: l.hsn, gst: l.gst, qty: 0, taxable: 0, tax: 0 };
-      row.qty += sign * l.qty;
+      const key = `${l.hsn ?? ''}|${l.gst}`;
+      const row = hsn.get(key) ?? { hsn: l.hsn ?? '', gst: l.gst, qty: 0, taxable: 0, tax: 0 };
+      row.qty += sign * (l.qty ?? 0);
       row.taxable += sign * l.taxable;
       row.tax += sign * (l.cgst + l.sgst + l.igst);
       hsn.set(key, row);
@@ -327,6 +329,140 @@ export function outstanding(ledgers, vouchers, group, asOf) {
       buckets[3] += left; // whatever remains comes from the opening balance
       return { id: l.id, name: l.name, total, buckets };
     });
+}
+
+/* ── Phase 2: strict double entry, bill-wise, accounting invoice, manufacturing ── */
+
+/** Groups whose ledgers are cash or bank: the only ones a Contra may use. */
+export const CASH_GROUPS = ['Cash-in-Hand', 'Bank Accounts', 'Bank OD A/c'];
+
+/** Tally's four ways to tie an amount to a party's bills. */
+export const BILL_TYPES = ['New Ref', 'Agst Ref', 'Advance', 'On Account'];
+
+/** What a voucher is called on screen. */
+export const typeLabel = (v) => (v.doc?.mfg ? 'Manufacturing Journal' : v.type);
+
+/**
+ * Why a voucher may not be posted; '' when it is sound. Total Dr must equal
+ * total Cr to the paisa, and each type keeps to its own kind of ledger.
+ * `groupOf(ledgerId)` gives the predefined group of a ledger.
+ */
+export function voucherProblem(type, entries, groupOf = () => '') {
+  if (!Array.isArray(entries) || entries.length < 2) return 'Kam se kam ek Dr aur ek Cr line chahiye.';
+  let dr = 0;
+  let cr = 0;
+  for (const e of entries) {
+    if (!e || typeof e.ledgerId !== 'string' || !e.ledgerId) return 'Har line me ledger chunein.';
+    if (!Number.isSafeInteger(e.amount) || e.amount === 0 || Math.abs(e.amount) > MAX_PAISE) return 'Har line me sahi amount daalein.';
+    if (e.amount > 0) dr += e.amount;
+    else cr -= e.amount;
+  }
+  if (dr !== cr) return `Debit aur Credit barabar hone chahiye (Dr ${formatMoney(dr)}, Cr ${formatMoney(cr)}).`;
+  const cash = (e) => CASH_GROUPS.includes(groupOf(e.ledgerId));
+  if (type === 'Contra' && !entries.every(cash)) return 'Contra me sirf Cash / Bank ledger aate hain.';
+  if (type === 'Payment' && !entries.some((e) => e.amount < 0 && cash(e))) return 'Payment me Cash / Bank ledger Credit hona chahiye.';
+  if (type === 'Receipt' && !entries.some((e) => e.amount > 0 && cash(e))) return 'Receipt me Cash / Bank ledger Debit hona chahiye.';
+  return '';
+}
+
+/** Bill-wise rows of a voucher: each ledger's rows must add up to exactly what the voucher posts to it. */
+export function billsProblem(bills, entries) {
+  if (bills == null) return '';
+  if (!Array.isArray(bills) || bills.length > 500) return 'Bill-wise details galat hain.';
+  const posted = new Map();
+  for (const e of entries) posted.set(e.ledgerId, (posted.get(e.ledgerId) ?? 0) + e.amount);
+  const split = new Map();
+  for (const b of bills) {
+    if (!b || !posted.has(b.ledgerId) || !Number.isSafeInteger(b.amount) || b.amount === 0) return 'Bill-wise details galat hain.';
+    if (b.type && !BILL_TYPES.includes(b.type)) return 'Bill-wise ka type galat hai.';
+    const ref = String(b.ref ?? '');
+    if (ref.length > 60) return 'Bill ka naam bahut lamba hai.';
+    if (b.type && b.type !== 'On Account' && !ref.trim()) return 'Bill-wise me bill ka naam (reference) daalein.';
+    split.set(b.ledgerId, (split.get(b.ledgerId) ?? 0) + b.amount);
+  }
+  for (const [ledgerId, total] of split) {
+    if (total !== posted.get(ledgerId)) return `Bill-wise ka jod (${formatMoney(Math.abs(total))}) ledger ki amount (${formatMoney(Math.abs(posted.get(ledgerId)))}) se alag hai.`;
+  }
+  return '';
+}
+
+/**
+ * Bills of one party that are still open, oldest first, as { ref, date, amount }
+ * (Dr positive). This is what "Agst Ref" offers. `openBills` are the party's
+ * opening bills; `exceptId` leaves out the voucher being altered.
+ */
+export function pendingBills(ledgerId, vouchers, openBills = [], exceptId = '') {
+  const map = new Map();
+  const add = (ref, date, amount) => {
+    const row = map.get(ref) ?? { ref, date, amount: 0 };
+    row.amount += amount;
+    map.set(ref, row);
+  };
+  for (const b of openBills) add(b.ref, b.date || '', b.amount);
+  for (const v of vouchers) {
+    if (v.id === exceptId) continue;
+    const mine = (v.meta?.bills ?? []).filter((b) => b.ledgerId === ledgerId);
+    if (mine.length) {
+      for (const b of mine) add(b.ref || 'On Account', v.date, b.amount);
+      continue;
+    }
+    const ref = (!v.meta?.bills && v.meta?.billRef) || v.invoice?.ref || (v.invoice ? `${v.type} #${numberOf(v)}` : 'On Account');
+    for (const e of v.entries) if (e.ledgerId === ledgerId) add(ref, v.date, e.amount);
+  }
+  return [...map.values()].filter((r) => r.amount && r.ref !== 'On Account').sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * An accounting invoice: ledger amounts, each with its GST rate. A trade
+ * discount is shared over the lines before tax; the bill is rounded to the rupee.
+ * Same state → CGST + SGST, another state → IGST.
+ */
+export function computeAcctInvoice(lines, interstate = false, discount = 0) {
+  const cut = spread(lines.map((l) => l.amount), discount);
+  const out = lines.map((l, i) => {
+    const taxable = l.amount - cut[i];
+    const half = interstate ? 0 : Math.round((taxable * l.gst) / 200);
+    const igst = interstate ? Math.round((taxable * l.gst) / 100) : 0;
+    return { ...l, taxable, cgst: half, sgst: half, igst };
+  });
+  const add = (key) => out.reduce((t, l) => t + l[key], 0);
+  const [gross, taxable, cgst, sgst, igst] = ['amount', 'taxable', 'cgst', 'sgst', 'igst'].map(add);
+  const exact = taxable + cgst + sgst + igst;
+  const total = Math.round(exact / 100) * 100;
+  return { lines: out, gross, discount, taxable, cgst, sgst, igst, roundOff: total - exact, total };
+}
+
+/** The double entry behind an accounting invoice; `idOf(name)` gives the tax and round-off ledgers. It always sums to 0. */
+export function acctEntries(kindKey, partyId, calc, idOf) {
+  const kind = INVOICE_KINDS[kindKey];
+  const side = kind.partyDr ? 1 : -1;
+  const entries = [{ ledgerId: partyId, amount: side * calc.total }];
+  for (const l of calc.lines) if (l.taxable) entries.push({ ledgerId: l.ledgerId, amount: -side * l.taxable });
+  for (const tax of ['cgst', 'sgst', 'igst']) if (calc[tax]) entries.push({ ledgerId: idOf(`${kind.tax} ${tax.toUpperCase()}`), amount: -side * calc[tax] });
+  if (calc.roundOff) entries.push({ ledgerId: idOf('Round Off'), amount: -side * calc.roundOff });
+  return entries;
+}
+
+/**
+ * Cost sheet of a manufacturing journal, in paise. Components at their rates
+ * plus the additional costs (a fixed amount, or a % of the component cost) make
+ * the effective cost. A co-product / by-product / scrap takes a % of that cost
+ * (`alloc`) or its own rate; the primary item takes whatever is left.
+ */
+export function computeManufacture({ qty, components = [], byProducts = [], costs = [] }) {
+  const worth = (l) => Math.round((l.qty || 0) * (l.rate || 0));
+  const parts = components.map((l) => ({ ...l, value: worth(l) }));
+  const componentCost = parts.reduce((t, l) => t + l.value, 0);
+  const extra = costs.map((c) => ({ ...c, amount: c.percent ? Math.round((componentCost * c.percent) / 100) : c.amount || 0 }));
+  const addlCost = extra.reduce((t, c) => t + c.amount, 0);
+  const effectiveCost = componentCost + addlCost;
+  const by = byProducts.map((l) => {
+    const value = l.alloc ? Math.round((effectiveCost * l.alloc) / 100) : worth(l);
+    return { ...l, value, rate: l.alloc ? (l.qty > 0 ? Math.round(value / l.qty) : 0) : l.rate || 0 };
+  });
+  const byCost = by.reduce((t, l) => t + l.value, 0);
+  const primaryCost = effectiveCost - byCost;
+  return { components: parts, byProducts: by, costs: extra, componentCost, addlCost, effectiveCost, byCost, primaryCost, effectiveRate: qty > 0 ? Math.round(primaryCost / qty) : 0 };
 }
 
 export const DEFAULT_LEDGERS = [

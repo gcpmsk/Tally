@@ -268,7 +268,7 @@ export function businessViews(ui) {
     return { id: null, kind, date: today(), partyId: '', ref: '', narration: '', interstate: false, reverse: false, composition: Boolean(state.masters.find((m) => m.kind === 'gstsetup')?.data.composition), extras: [], lines: [blankLine()] };
   }
 
-  function editInvoice(v) {
+  function editInvoice(v, copy = false) {
     const inv = v.invoice;
     draft = {
       id: v.id,
@@ -287,7 +287,11 @@ export function businessViews(ui) {
       extras: (inv.extras ?? []).map((x) => ({ ledgerId: x.ledgerId, amount: plain(x.amount), taxed: Boolean(x.taxed) })),
       lines: inv.lines.map((l) => ({ godown: l.godown || '', batch: l.batch || '', expiry: l.expiry || '', itemId: l.itemId, qty: String(l.qty), billed: l.billed === undefined ? '' : String(l.billed), rate: (l.rate / 100).toFixed(2), disc: l.disc || '', cessRate: l.cessRate || '', gst: inv.imported && !(inv.cgst + inv.sgst + inv.igst) ? 0 : l.gst })),
     };
-    location.hash = `#invoice/edit/${v.id}`;
+    if (!copy) return void (location.hash = `#invoice/edit/${v.id}`);
+    // Alt+2: the same bill as a new one, with its own number.
+    Object.assign(draft, { id: null, tracking: '', other: 0, payments: undefined, pos: undefined });
+    toast('Invoice ki copy — badal kar save karein.');
+    location.hash = `#invoice/new/${inv.kind}`;
   }
 
   function invoiceForm() {
@@ -581,8 +585,7 @@ export function businessViews(ui) {
     gst({ from, to }) {
       const g = gstSummary(state.vouchers, { from, to });
       const line = (label, t) => [label, rupees(t.taxable), rupees(t.cgst), rupees(t.sgst), rupees(t.igst)];
-      const signed = ({ voucher: v, sign }) => {
-        const i = v.invoice;
+      const signed = ({ voucher: v, inv: i, sign }) => {
         return [showDate(v.date), `${v.type} #${numberOf(v)}`, i.party.name, i.party.gstin, ...[i.taxable, i.cgst, i.sgst, i.igst, i.cess || 0, i.total].map((n) => (sign * n) / 100)];
       };
       const csvHead = ['Date', 'Voucher', 'Party', 'GSTIN', 'Taxable', 'CGST', 'SGST', 'IGST', 'Cess', 'Total'];
@@ -798,6 +801,8 @@ export function businessViews(ui) {
     viewInvoice,
     viewSettings,
     invoiceDocument,
+    isInterstate,
+    copyInvoice: (v) => editInvoice(v, true),
     reports,
     /** Drop an unsaved edit when the user navigates away from it. */
     leave([name, mode]) {

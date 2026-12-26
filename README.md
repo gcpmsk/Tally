@@ -16,6 +16,8 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 - Stock group, category, unit (simple / compound), godown, stock item ke saath Bill of Materials; Create / Alter / Chart of Accounts
 - Company banana / badalna / delete, financial year, backup aur nayi company me restore
 - Accounting vouchers (F4–F9, Credit / Debit Note), Optional aur Post-dated, cheque no., bill ref, cost centre, foreign currency, TDS/TCS detail
+- Pakki double entry (Dr = Cr ke bina save nahi), Single / Double Entry, Accounting Invoice, bill-wise New Ref / Agst Ref / Advance / On Account, Auto / Manual voucher number
+- Alt+F7 Manufacturing Journal: components, co-product / by-product / scrap, additional cost, effective rate; Day Book me Alt+2 / Alt+I / Alt+X / Alt+D
 - Order aur stock vouchers: Sales / Purchase Order, Delivery / Receipt Note, Rejections, Material In / Out, Job Work Order, Stock Journal, Physical Stock
 - Masters: Groups, Ledgers, Cost Centres, Currencies, Budgets, Units, Stock Groups, Items, Godowns, Price Levels, BOM, Employees
 - GST item invoice, godown / batch / expiry, barcode, price level

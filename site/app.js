@@ -3,7 +3,10 @@
  * All user text goes into the page through h(), never through innerHTML.
  */
 import {
+  BILL_TYPES,
+  CASH_GROUPS,
   DOC_TYPES,
+  INVOICE_KINDS,
   NON_BOOK_TYPES,
   REGISTRATION_TYPES,
   STATES,
@@ -11,6 +14,8 @@ import {
   amountInWords,
   balanceSheet,
   balances,
+  billsProblem,
+  computeAcctInvoice,
   financialYear,
   formatDrCr,
   formatMoney,
@@ -18,10 +23,13 @@ import {
   groupList,
   ledgerGroup,
   numberOf,
+  pendingBills,
   profitAndLoss,
   rootGroup,
   toPaise,
   trialBalance,
+  typeLabel,
+  voucherProblem,
 } from './books.js';
 import { dialogKit } from './dialogs.js';
 import { masterHub } from './hub.js';
@@ -143,7 +151,7 @@ async function loadBooks() {
   state.ledgers = data.ledgers;
   state.allVouchers = data.vouchers;
   // Optional vouchers, and post-dated ones before their date, stay out of the books.
-  state.vouchers = data.vouchers.filter((v) => !v.meta?.optional && !NON_BOOK_TYPES.includes(v.type) && !(v.meta?.postDated && v.date > today()));
+  state.vouchers = data.vouchers.filter((v) => !v.meta?.cancelled && !v.meta?.optional && !NON_BOOK_TYPES.includes(v.type) && !(v.meta?.postDated && v.date > today()));
   Object.assign(state, { masters: data.masters, companies: data.companies, company: data.company, companyId: data.companyId });
   state.items = data.items;
   state.profile = data.profile;
@@ -296,6 +304,7 @@ function dateFilter(label, key, value) {
 }
 
 function voucherParticulars(v) {
+  if (v.meta?.cancelled) return h('div', { class: 'muted' }, '(Cancelled) — books aur stock me nahi ginta');
   if (v.doc) return h('div', {}, v.doc.lines.map((l) => h('div', {}, `${l.name} × ${l.qty}`)));
   const names = (sign) => v.entries.filter((e) => Math.sign(e.amount) === sign).map((e) => ledgerName(e.ledgerId)).join(', ');
   return h('div', {}, h('div', {}, `Dr ${names(1)}`), h('div', {}, `Cr ${names(-1)}`), v.narration && h('div', { class: 'muted small' }, v.narration));
@@ -306,10 +315,16 @@ const voucherTotal = (v) => v.entries.reduce((total, e) => total + Math.max(e.am
 function voucherRows(vouchers) {
   return vouchers.map((v) => [
     showDate(v.date),
-    h('a', { href: `#voucher/${v.id}` }, `${v.type} #${numberOf(v)}${v.meta?.optional ? ' (Optional)' : ''}${v.meta?.postDated ? ' (Post-dated)' : ''}`),
+    voucherLink(v),
     voucherParticulars(v),
     rupees(voucherTotal(v)),
   ]);
+}
+
+/** A voucher's link; the one in focus is the voucher Alt+X / Alt+D / Alt+2 / Alt+I act on. */
+function voucherLink(v) {
+  const tags = `${v.meta?.cancelled ? ' (Cancelled)' : ''}${v.meta?.optional ? ' (Optional)' : ''}${v.meta?.postDated ? ' (Post-dated)' : ''}`;
+  return h('a', { href: `#voucher/${v.id}`, 'data-voucher': v.id, class: v.id === state.picked ? 'picked' : null }, `${typeLabel(v)} #${numberOf(v)}${tags}`);
 }
 
 const voucherHeaders = [col('Tarikh'), col('Voucher'), col('Particulars'), num('Amount')];
@@ -360,6 +375,21 @@ const HINTS = {
 
 const SHORTCUTS = { F4: 'Contra', F5: 'Payment', F6: 'Receipt', F7: 'Journal', F8: 'Sales', F9: 'Purchase' };
 
+/** Sales, Purchase and the two notes can also be made as an invoice. */
+const KIND_OF = { Sales: 'sales', Purchase: 'purchase', 'Credit Note': 'credit_note', 'Debit Note': 'debit_note' };
+/** Single entry mode: the side the cash / bank account takes. */
+const ACCOUNT_SIDE = { Payment: 'Cr', Receipt: 'Dr', Contra: 'Dr' };
+const formsOf = (type) => (ACCOUNT_SIDE[type] ? ['double', 'single'] : KIND_OF[type] ? ['double', 'acct'] : ['double']);
+const formLabel = (type, form) => ({ single: 'Single Entry', acct: 'Accounting Invoice' }[form] ?? (KIND_OF[type] ? 'As Voucher' : 'Double Entry'));
+const otherSide = (side) => (side === 'Dr' ? 'Cr' : 'Dr');
+const isCash = (l) => CASH_GROUPS.includes(l?.group);
+const numbering = (type) => state.masters.find((m) => m.kind === 'numbering' && m.name === type)?.data;
+/** Bill-by-bill is on for parties unless switched off in the ledger, and off elsewhere unless switched on. */
+function isBillWise(id) {
+  const ledger = ledgerById(id);
+  return Boolean(ledger) && (masters.extra('ledgerx', id).billWise ?? ['Sundry Debtors', 'Sundry Creditors'].includes(ledger.group));
+}
+
 function freshDraft(type, date = workDate()) {
   const first = (group) => state.ledgers.find((l) => l.group === group)?.id ?? '';
   const cash = first('Cash-in-Hand');
@@ -375,16 +405,21 @@ function freshDraft(type, date = workDate()) {
     'Credit Note': [first('Sales Accounts'), ''],
     'Debit Note': ['', first('Purchase Accounts')],
   }[type];
+  const wanted = localStorage.getItem(`form:${type}`);
+  const form = formsOf(type).includes(wanted) ? wanted : 'double';
+  const kind = INVOICE_KINDS[KIND_OF[type]];
   return {
     id: null,
     type,
     date,
     narration: '',
     meta: {},
-    lines: [
-      { side: 'Dr', ledgerId: dr, amount: '' },
-      { side: 'Cr', ledgerId: cr, amount: '' },
-    ],
+    form,
+    account: cash,
+    lines: form === 'single'
+      ? [{ side: otherSide(ACCOUNT_SIDE[type]), ledgerId: '', amount: '' }]
+      : [{ side: 'Dr', ledgerId: dr, amount: '' }, { side: 'Cr', ledgerId: cr, amount: '' }],
+    acct: { partyId: '', interstate: false, discount: '', lines: [{ ledgerId: kind ? first(kind.group) : '', amount: '', gst: '' }] },
   };
 }
 
@@ -394,28 +429,117 @@ function newVoucher(type) {
   else location.hash = '#voucher';
 }
 
+const plain = (paise) => (Math.abs(paise) / 100).toFixed(2);
+
 function draftFrom(voucher) {
+  const meta = { ...voucher.meta };
+  let lines = voucher.entries.map((e) => ({ side: e.amount > 0 ? 'Dr' : 'Cr', ledgerId: e.ledgerId, amount: plain(e.amount) }));
+  // Bill-wise rows go to the line of their ledger when that is unmistakable.
+  const bills = meta.bills ?? [];
+  const lineOf = (b) => lines.filter((l) => l.ledgerId === b.ledgerId);
+  const billsOnLines = bills.every((b) => lineOf(b).length === 1 && (lineOf(b)[0].side === 'Dr') === b.amount > 0);
+  if (billsOnLines) for (const b of bills) (lineOf(b)[0].bills ??= []).push({ type: b.type || 'New Ref', ref: b.ref || '', amount: plain(b.amount) });
+  const side = ACCOUNT_SIDE[voucher.type];
+  const accounts = lines.filter((l) => l.side === side);
+  const single = !meta.acct && meta.mode === 'single' && accounts.length === 1;
+  if (single) lines = lines.filter((l) => l !== accounts[0]);
+  const a = meta.acct;
   return {
     id: voucher.id,
     number: voucher.number,
     type: voucher.type,
     date: voucher.date,
     narration: voucher.narration,
-    meta: { ...voucher.meta },
-    lines: voucher.entries.map((e) => ({
-      side: e.amount > 0 ? 'Dr' : 'Cr',
-      ledgerId: e.ledgerId,
-      amount: (Math.abs(e.amount) / 100).toFixed(2),
-    })),
+    meta,
+    form: a ? 'acct' : single ? 'single' : 'double',
+    account: single ? accounts[0].ledgerId : '',
+    billsOnLines,
+    lines,
+    acct: a
+      ? { partyId: a.party.id, interstate: a.interstate, discount: a.discount ? plain(a.discount) : '', lines: a.lines.map((l) => ({ ledgerId: l.ledgerId, amount: plain(l.amount), gst: l.gst || '' })) }
+      : freshDraft(voucher.type).acct,
   };
 }
 
 const signed = (line) => (toPaise(line.amount) ?? 0) * (line.side === 'Dr' ? 1 : -1);
 
+/** Tally's "Bill-wise Details" pop-up for one party line: New Ref, Agst Ref, Advance or On Account. */
+function billDialog(draft, line, done) {
+  const amount = toPaise(line.amount) ?? 0;
+  if (!amount) return toast('Pehle amount daalein.', 'bad');
+  const sign = line.side === 'Dr' ? 1 : -1;
+  // Bills this amount can settle are the ones standing on the other side.
+  const open = pendingBills(line.ledgerId, state.vouchers, masters.extra('ledgerx', line.ledgerId).openBills, draft.id ?? '').filter((b) => Math.sign(b.amount) === -sign);
+  const rows = (line.bills?.length ? line.bills : [{ type: open.length ? 'Agst Ref' : 'New Ref', ref: open.length ? open[0].ref : draft.meta.reference || '', amount: line.amount }]).map((b) => ({ ...b }));
+  const body = h('div', {});
+  const left = h('p', { class: 'totals' });
+  const total = () => rows.reduce((t, r) => t + (toPaise(r.amount) ?? 0), 0);
+  const tally = () => {
+    const rest = amount - total();
+    left.textContent = rest ? `Baaki: ${rupees(Math.abs(rest))} ${rest > 0 ? 'aur baantna hai' : 'zyada ho gaya'}` : `Total ${rupees(amount)} ${line.side} — barabar`;
+    left.className = `totals${rest ? '' : ' ok'}`;
+  };
+  const draw = () => {
+    body.replaceChildren(
+      h('div', { class: 'bill-line line-head' }, h('span', {}, 'Type of Ref'), h('span', {}, 'Name'), h('span', {}, 'Amount'), h('span', {})),
+      ...rows.map((row, i) => h('div', { class: 'bill-line' },
+        h('select', { 'aria-label': 'Type of Ref', value: row.type, onchange: (e) => { row.type = e.target.value; if (row.type === 'On Account') row.ref = ''; draw(); } }, BILL_TYPES.map((t) => h('option', { value: t }, t))),
+        h('input', { 'aria-label': 'Bill name', maxlength: 60, list: 'open-bills', disabled: row.type === 'On Account', placeholder: row.type === 'On Account' ? '—' : 'Bill no.', value: row.ref, oninput: (e) => (row.ref = e.target.value) }),
+        h('input', { 'aria-label': 'Bill amount', class: 'amount', inputmode: 'decimal', value: row.amount, oninput: (e) => { row.amount = e.target.value; tally(); } }),
+        h('button', { type: 'button', class: 'btn icon', title: 'Hatayein', disabled: rows.length < 2, onclick: () => { rows.splice(i, 1); draw(); } }, '×'))),
+      h('button', { type: 'button', class: 'btn small', onclick: () => { rows.push({ type: 'New Ref', ref: '', amount: plain(Math.max(amount - total(), 0)) }); draw(); } }, '+ Bill'),
+      open.length > 0 && h('div', { class: 'pending' }, h('h4', {}, 'Pending Bills (Agst Ref ke liye chunein)'),
+        open.map((b) => h('button', { type: 'button', class: 'menu-item', onclick: () => {
+          const row = rows.find((r) => !r.ref && r.type !== 'On Account') ?? rows[rows.push({ type: 'Agst Ref', ref: '', amount: '' }) - 1];
+          Object.assign(row, { type: 'Agst Ref', ref: b.ref, amount: row.amount || plain(Math.min(Math.abs(b.amount), Math.max(amount - total(), 0))) });
+          draw();
+        } }, h('span', {}, `${b.ref}${b.date ? ` · ${showDate(b.date)}` : ''}`), h('small', {}, formatDrCr(b.amount))))),
+    );
+    tally();
+  };
+  const dialog = h('dialog', { class: 'bills' },
+    h('form', {
+      onsubmit: (event) => {
+        event.preventDefault();
+        const kept = rows.filter((r) => r.ref.trim() || r.amount);
+        if (kept.some((r) => !toPaise(r.amount))) return toast('Har bill me sahi amount daalein.', 'bad');
+        if (kept.some((r) => r.type !== 'On Account' && !r.ref.trim())) return toast('Bill ka naam (reference) daalein.', 'bad');
+        if (total() !== amount) return toast(`Bill-wise ka jod ${rupees(amount)} hona chahiye.`, 'bad');
+        line.bills = kept.map((r) => ({ type: r.type, ref: r.type === 'On Account' ? '' : r.ref.trim(), amount: r.amount }));
+        state.dirty = true;
+        dialog.close();
+        done();
+      },
+    },
+      h('h3', {}, `Bill-wise Details for: ${ledgerName(line.ledgerId)}`),
+      h('p', { class: 'muted small' }, `Upto: ${rupees(amount)} ${line.side}`),
+      h('datalist', { id: 'open-bills' }, open.map((b) => h('option', { value: b.ref }))),
+      body, left,
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, 'Accept'),
+        line.bills && h('button', { type: 'button', class: 'btn', onclick: () => { delete line.bills; dialog.close(); done(); } }, 'Bill-wise hatayein'),
+        h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Cancel'))));
+  draw();
+  kit.modal(dialog);
+  dialog.querySelector('select')?.focus();
+}
+
+/** A cancelled voucher keeps its number and date, and nothing else. */
+function cancelledCard(voucher) {
+  return [
+    h('h2', { class: 'screen' }, `${voucher.type} No. ${numberOf(voucher)} — Cancelled`),
+    h('div', { class: 'card' },
+      h('p', {}, `Tarikh: ${showDate(voucher.date)}`),
+      h('p', { class: 'muted' }, 'Ye voucher cancel ho chuka hai: iska number bana rehta hai, par accounts aur stock par koi asar nahi. Ise wapas chalu nahi kiya ja sakta.'),
+      voucher.narration && h('p', {}, `Narration: ${voucher.narration}`),
+      h('div', { class: 'row' }, h('a', { class: 'btn', href: '#daybook' }, 'Day Book'), deleteVoucherButton(voucher))),
+  ];
+}
+
 function viewVoucher(id) {
   if (id) {
     const voucher = state.allVouchers.find((v) => v.id === id);
     if (!voucher) return [h('p', {}, 'Voucher nahi mila.')];
+    if (voucher.meta?.cancelled) return cancelledCard(voucher);
     if (voucher.doc) return masters.viewDoc('edit', id);
     if (voucher.invoice) return biz.invoiceDocument(voucher);
     if (state.draft?.id !== id) state.draft = draftFrom(voucher);
@@ -423,18 +547,38 @@ function viewVoucher(id) {
     state.draft = freshDraft('Payment');
   }
   const draft = state.draft;
+  const { meta } = draft;
+  const kindKey = KIND_OF[draft.type];
+  const acct = draft.form === 'acct';
+  const single = draft.form === 'single';
+
+  const acctLines = () => draft.acct.lines.filter((l) => l.ledgerId || l.amount).map((l) => ({ ledgerId: l.ledgerId, amount: toPaise(l.amount), gst: Number(l.gst || 0) }));
+  const acctCalc = () => computeAcctInvoice(acctLines().filter((l) => l.amount), draft.acct.interstate, toPaise(draft.acct.discount || '0') ?? 0);
 
   const totals = h('p', { class: 'totals' });
   const updateTotals = () => {
-    const dr = draft.lines.reduce((t, l) => t + Math.max(signed(l), 0), 0);
+    if (acct) {
+      const t = acctCalc();
+      const tax = draft.acct.interstate ? `IGST ${rupees(t.igst)}` : `CGST ${rupees(t.cgst)} · SGST ${rupees(t.sgst)}`;
+      totals.textContent = `Taxable ${rupees(t.taxable)}${t.discount ? ` (discount ${rupees(t.discount)} ghata kar)` : ''} · ${tax} · Round off ${formatMoney(t.roundOff)} · Total ${rupees(t.total)}`;
+      totals.className = `totals${t.total > 0 ? ' ok' : ''}`;
+      return;
+    }
     const cr = draft.lines.reduce((t, l) => t - Math.min(signed(l), 0), 0);
-    totals.textContent = `Dr ${rupees(dr)}  ·  Cr ${rupees(cr)}${dr === cr ? '' : `  ·  Farak ${rupees(Math.abs(dr - cr))}`}`;
+    const dr = draft.lines.reduce((t, l) => t + Math.max(signed(l), 0), 0);
+    if (single) {
+      totals.textContent = `Total ${rupees(dr + cr)}  ·  ${ACCOUNT_SIDE[draft.type]} ${ledgerName(draft.account)}`;
+      totals.className = `totals${dr + cr > 0 ? ' ok' : ''}`;
+      return;
+    }
+    totals.textContent = `Dr ${rupees(dr)}  ·  Cr ${rupees(cr)}${dr === cr ? '' : `  ·  Farak ${rupees(Math.abs(dr - cr))} — save nahi hoga`}`;
     totals.className = `totals${dr === cr && dr > 0 ? ' ok' : ''}`;
   };
 
-  const options = () => [
+  const cashOnly = draft.type === 'Contra';
+  const options = (list = cashOnly ? state.ledgers.filter(isCash) : state.ledgers) => [
     h('option', { value: '' }, '— ledger chunein —'),
-    ...state.ledgers.map((l) => h('option', { value: l.id }, l.name)),
+    ...list.map((l) => h('option', { value: l.id }, l.name)),
   ];
 
   const lineRow = (line, index) => {
@@ -446,11 +590,17 @@ function viewVoucher(id) {
       value: line.amount,
       oninput: (e) => {
         line.amount = e.target.value;
+        // One bill only: it follows the amount of its line.
+        if (line.bills?.length === 1) line.bills[0].amount = line.amount;
         updateTotals();
+      },
+      // Like Tally: a party kept bill-by-bill asks which bill the amount belongs to.
+      onchange: () => {
+        if (isBillWise(line.ledgerId) && toPaise(line.amount) && !line.bills) billDialog(draft, line, render);
       },
       // Like Tally: an empty box is filled with the balancing amount.
       onfocus: (e) => {
-        if (line.amount) return;
+        if (line.amount || single) return;
         const others = draft.lines.reduce((t, l) => t + signed(l), 0);
         const need = line.side === 'Dr' ? -others : others;
         if (need <= 0) return;
@@ -459,23 +609,30 @@ function viewVoucher(id) {
         updateTotals();
       },
     });
-    return h(
+    return [h(
       'div',
       { class: 'line' },
-      h(
-        'select',
-        {
-          'aria-label': `Line ${index + 1} Dr ya Cr`,
-          value: line.side,
-          onchange: (e) => {
-            line.side = e.target.value;
-            updateTotals();
+      single
+        ? h('span', { class: 'side' }, line.side)
+        : h(
+          'select',
+          {
+            'aria-label': `Line ${index + 1} Dr ya Cr`,
+            value: line.side,
+            onchange: (e) => {
+              line.side = e.target.value;
+              updateTotals();
+            },
           },
-        },
-        h('option', { value: 'Dr' }, 'Dr'),
-        h('option', { value: 'Cr' }, 'Cr'),
-      ),
-      h('select', { class: 'ledger', 'aria-label': `Line ${index + 1} ledger`, 'data-create': 'ledger', value: line.ledgerId, onchange: (e) => (line.ledgerId = e.target.value) }, options()),
+          h('option', { value: 'Dr' }, 'Dr'),
+          h('option', { value: 'Cr' }, 'Cr'),
+        ),
+      h('select', { class: 'ledger', 'aria-label': `Line ${index + 1} ledger`, 'data-create': 'ledger', value: line.ledgerId, onchange: (e) => {
+        const was = isBillWise(line.ledgerId);
+        line.ledgerId = e.target.value;
+        delete line.bills;
+        if (was !== isBillWise(line.ledgerId)) render();
+      } }, options()),
       amount,
       h(
         'button',
@@ -483,7 +640,7 @@ function viewVoucher(id) {
           type: 'button',
           class: 'btn icon',
           title: 'Line hatayein',
-          disabled: draft.lines.length <= 2,
+          disabled: draft.lines.length <= (single ? 1 : 2),
           onclick: () => {
             draft.lines.splice(index, 1);
             render();
@@ -491,7 +648,37 @@ function viewVoucher(id) {
         },
         '×',
       ),
-    );
+    ), isBillWise(line.ledgerId) && h('div', { class: 'bill-row' },
+      h('button', { type: 'button', class: 'btn small bill-wise', onclick: () => billDialog(draft, line, render) }, 'Bill-wise'),
+      h('span', { class: 'muted small' }, line.bills?.length ? line.bills.map((b) => `${b.type}${b.ref ? ` ${b.ref}` : ''}: ${b.amount}`).join(' · ') : 'On Account (koi bill nahi chuna)'))];
+  };
+
+  /** Accounting invoice: party, then ledger amounts with GST %; tax, discount and round off work themselves out. */
+  const acctSection = () => {
+    const a = draft.acct;
+    const kind = INVOICE_KINDS[kindKey];
+    const parties = state.ledgers.filter((l) => ['Sundry Debtors', 'Sundry Creditors', ...CASH_GROUPS].includes(l.group));
+    const heads = state.ledgers.filter((l) => !parties.includes(l) && l.group !== 'Duties & Taxes');
+    const bind = (object, key) => ({ value: object[key], oninput: (e) => { object[key] = e.target.value; updateTotals(); } });
+    return [
+      h('div', { class: 'row' },
+        masters.labelled('Party A/c name', h('select', { class: 'party', required: true, 'data-create': 'ledger', value: a.partyId, onchange: (e) => {
+          a.partyId = e.target.value;
+          a.interstate = biz.isInterstate(ledgerById(a.partyId));
+          render();
+        } }, options(parties))),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: a.interstate, onchange: (e) => { a.interstate = e.target.checked; updateTotals(); } }), 'Dusre state ka (IGST lagega)')),
+      h('p', { class: 'muted small' }, `${kind.tax} ${a.interstate ? 'IGST' : 'CGST + SGST'} party ke state se apne aap; bill poore rupaye me round hota hai.`),
+      h('div', { class: 'acct-line line-head' }, h('span', {}, 'Particulars (ledger)'), h('span', {}, 'Amount'), h('span', {}, 'GST %'), h('span', {})),
+      a.lines.map((line, index) => h('div', { class: 'acct-line' },
+        h('select', { class: 'ledger', 'aria-label': `Line ${index + 1} ledger`, 'data-create': 'ledger', value: line.ledgerId, onchange: (e) => (line.ledgerId = e.target.value) }, options(heads)),
+        h('input', { class: 'amount', inputmode: 'decimal', placeholder: 'Amount', 'aria-label': `Line ${index + 1} amount`, ...bind(line, 'amount') }),
+        h('input', { class: 'gst', inputmode: 'decimal', placeholder: '0', 'aria-label': `Line ${index + 1} GST %`, ...bind(line, 'gst') }),
+        h('button', { type: 'button', class: 'btn icon', title: 'Line hatayein', disabled: a.lines.length < 2, onclick: () => { a.lines.splice(index, 1); render(); } }, '×'))),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn small', onclick: () => { a.lines.push({ ledgerId: '', amount: '', gst: '' }); render(); } }, '+ Line'),
+        field('Discount ₹ (tax se pehle)', { class: 'discount', inputmode: 'decimal', ...bind(a, 'discount') })),
+    ];
   };
 
   const save = h('button', { class: 'btn primary write', type: 'submit' }, draft.id ? 'Badlav save karein' : 'Save voucher');
@@ -503,35 +690,70 @@ function viewVoucher(id) {
       onsubmit: (event) => {
         event.preventDefault();
         run(save, async () => {
-          const used = draft.lines.filter((l) => l.ledgerId || l.amount);
-          // Only one amount left blank: fill it with whatever balances the voucher.
-          const blank = used.filter((l) => !l.amount);
-          if (blank.length === 1) {
-            const need = -used.reduce((t, l) => t + signed(l), 0) * (blank[0].side === 'Dr' ? 1 : -1);
-            if (need > 0) blank[0].amount = (need / 100).toFixed(2);
-          }
-          if (used.some((l) => !l.ledgerId)) throw new Error('Har line me ledger chunein.');
-          if (used.some((l) => !toPaise(l.amount))) throw new Error('Har line me sahi amount daalein.');
-          if (used.length < 2) throw new Error('Kam se kam ek Dr aur ek Cr line chahiye.');
-          if (used.reduce((t, l) => t + signed(l), 0) !== 0) throw new Error('Debit aur Credit barabar hone chahiye.');
-          await offerTds(draft, used);
+          let entries;
+          if (acct) {
+            const a = draft.acct;
+            const lines = acctLines();
+            if (!a.partyId) throw new Error('Party chunein.');
+            if (!lines.length || lines.some((l) => !l.ledgerId || !l.amount || !(l.gst >= 0 && l.gst <= 100))) throw new Error('Har line me ledger, amount aur GST % sahi daalein.');
+            const discount = toPaise(a.discount || '0');
+            if (discount === null || discount >= lines.reduce((t, l) => t + l.amount, 0)) throw new Error('Discount galat hai.');
+            const calc = computeAcctInvoice(lines, a.interstate, discount);
+            if (calc.total <= 0) throw new Error('Invoice total galat hai.');
+            meta.acct = { kind: kindKey, partyId: a.partyId, interstate: a.interstate, discount, lines };
+            delete meta.mode;
+            // The bill is a new reference of the party (a note goes against one), named by the reference number.
+            const side = INVOICE_KINDS[kindKey].partyDr ? 1 : -1;
+            if (isBillWise(a.partyId) && meta.reference?.trim()) meta.bills = [{ ledgerId: a.partyId, type: ['sales', 'purchase'].includes(kindKey) ? 'New Ref' : 'Agst Ref', ref: meta.reference.trim(), amount: side * calc.total }];
+            else delete meta.bills;
+          } else {
+            delete meta.acct;
+            let used = draft.lines.filter((l) => l.ledgerId || l.amount);
+            if (single) {
+              if (!draft.account) throw new Error('Account (Cash / Bank) chunein.');
+              if (!used.length || used.some((l) => !toPaise(l.amount))) throw new Error('Har line me sahi amount daalein.');
+              const total = used.reduce((t, l) => t + toPaise(l.amount), 0);
+              used = [{ side: ACCOUNT_SIDE[draft.type], ledgerId: draft.account, amount: (total / 100).toFixed(2) }, ...used];
+              meta.mode = 'single';
+            } else {
+              delete meta.mode;
+              // Only one amount left blank: fill it with whatever balances the voucher.
+              const blank = used.filter((l) => !l.amount);
+              if (blank.length === 1) {
+                const need = -used.reduce((t, l) => t + signed(l), 0) * (blank[0].side === 'Dr' ? 1 : -1);
+                if (need > 0) blank[0].amount = (need / 100).toFixed(2);
+              }
+            }
+            const posting = () => used.map((l) => ({ ledgerId: l.ledgerId, amount: signed(l) }));
+            // Never post unless total Dr equals total Cr; the server checks the same rule again.
+            const problem = voucherProblem(draft.type, posting(), (ledgerId) => ledgerById(ledgerId)?.group);
+            if (problem) throw new Error(problem);
+            await offerTds(draft, used);
+            entries = posting();
 
-          // Imported bill-wise / cost splits no longer apply once the voucher's figures change.
-          const old = draft.id && state.allVouchers.find((v) => v.id === draft.id);
-          const changed = old && JSON.stringify(old.entries.map((e) => [e.ledgerId, e.amount])) !== JSON.stringify(used.map((l) => [l.ledgerId, signed(l)]));
-          if (changed || (draft.meta.bills && draft.meta.billRef !== draft.meta.bills[0]?.ref)) delete draft.meta.bills;
-          if (changed || (draft.meta.costs && draft.meta.costCentre !== draft.meta.costs[0]?.centre)) delete draft.meta.costs;
+            const bills = used.flatMap((l) => (l.bills ?? []).map((b) => ({ ledgerId: l.ledgerId, type: b.type, ref: b.ref, amount: (l.side === 'Dr' ? 1 : -1) * (toPaise(b.amount) ?? 0) })));
+            // Imported bill-wise / cost splits no longer apply once the voucher's figures change.
+            const old = draft.id && state.allVouchers.find((v) => v.id === draft.id);
+            const changed = old && JSON.stringify(old.entries.map((e) => [e.ledgerId, e.amount])) !== JSON.stringify(entries.map((e) => [e.ledgerId, e.amount]));
+            if (bills.length) meta.bills = bills;
+            else if (draft.billsOnLines !== false || changed || (meta.bills && meta.billRef !== meta.bills[0]?.ref)) delete meta.bills;
+            if (changed || (meta.costs && meta.costCentre !== meta.costs[0]?.centre)) delete meta.costs;
+            const billProblem = billsProblem(meta.bills, entries);
+            if (billProblem) throw new Error(billProblem);
+          }
+          if (numbering(draft.type)?.method === 'manual' && !meta.voucherNo?.trim()) throw new Error('Voucher number daalein (is type me manual numbering hai).');
           const body = {
             type: draft.type,
             date: draft.date,
             narration: draft.narration,
-            meta: draft.meta,
-            entries: used.map((l) => ({ ledgerId: l.ledgerId, amount: signed(l) })),
+            meta,
+            ...(entries && { entries }),
+            ...(draft.insertBefore && { insertBefore: draft.insertBefore }),
           };
           await api(draft.id ? 'PUT' : 'POST', draft.id ? `vouchers/${draft.id}` : 'vouchers', body);
           await loadBooks();
           toast(`${draft.type} voucher save ho gaya.`);
-          if (draft.id) {
+          if (draft.id || draft.insertBefore) {
             state.draft = null;
             location.hash = '#daybook';
           } else {
@@ -542,31 +764,44 @@ function viewVoucher(id) {
       },
     },
     h(
-      'label',
-      { class: 'field inline' },
-      h('span', {}, 'Tarikh'),
-      h('input', { type: 'date', required: true, value: draft.date, onchange: (e) => (draft.date = e.target.value) }),
-    ),
-    h('p', { class: 'muted small' }, HINTS[draft.type]),
-    h('div', { class: 'line-head' }, h('span', {}, 'Dr/Cr'), h('span', {}, 'Particulars'), h('span', {}, 'Amount')),
-    draft.lines.map(lineRow),
-    h(
       'div',
-      { class: 'row' },
+      { class: 'row vch-head' },
       h(
-        'button',
-        {
-          type: 'button',
-          class: 'btn small',
-          onclick: () => {
-            draft.lines.push({ side: 'Dr', ledgerId: '', amount: '' });
-            render();
-          },
-        },
-        '+ Line',
+        'label',
+        { class: 'field' },
+        h('span', {}, 'Tarikh'),
+        h('input', { type: 'date', required: true, disabled: Boolean(draft.insertBefore), value: draft.date, onchange: (e) => (draft.date = e.target.value) }),
       ),
-      h('button', { type: 'button', class: 'btn small', onclick: () => ledgerDialog() }, '+ Naya ledger'),
+      numbering(draft.type)?.method === 'manual'
+        ? field('Voucher No. (manual)', { class: 'vch-no', maxlength: 40, required: true, value: meta.voucherNo ?? '', oninput: (e) => (meta.voucherNo = e.target.value) })
+        : field('Voucher No.', { class: 'vch-no', disabled: true, value: draft.id ? numberOf(draft) : 'Auto' }),
+      field('Reference no.', { class: 'vch-ref', maxlength: 40, value: meta.reference ?? '', oninput: (e) => (meta.reference = e.target.value) }),
+      field('Reference date', { type: 'date', value: meta.refDate ?? '', onchange: (e) => (meta.refDate = e.target.value) }),
     ),
+    draft.insertBefore && h('p', { class: 'muted small' }, 'Insert (Alt+I): ye voucher chune hue voucher se theek pehle, usi tarikh par judega.'),
+    h('p', { class: 'muted small' }, HINTS[draft.type]),
+    acct ? acctSection() : [
+      single && masters.labelled(`Account (${ACCOUNT_SIDE[draft.type]}) — Cash / Bank`, h('select', { class: 'account', required: true, 'data-create': 'ledger', value: draft.account, onchange: (e) => { draft.account = e.target.value; updateTotals(); } }, options(state.ledgers.filter(isCash)))),
+      h('div', { class: 'line-head' }, h('span', {}, 'Dr/Cr'), h('span', {}, 'Particulars'), h('span', {}, 'Amount')),
+      draft.lines.map(lineRow),
+      h(
+        'div',
+        { class: 'row' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn small',
+            onclick: () => {
+              draft.lines.push({ side: single ? otherSide(ACCOUNT_SIDE[draft.type]) : 'Dr', ledgerId: '', amount: '' });
+              render();
+            },
+          },
+          '+ Line',
+        ),
+        h('button', { type: 'button', class: 'btn small', onclick: () => ledgerDialog() }, '+ Naya ledger'),
+      ),
+    ],
     totals,
     extraDetails(draft),
     h(
@@ -575,7 +810,10 @@ function viewVoucher(id) {
       h('span', {}, 'Narration'),
       h('input', { maxlength: 500, value: draft.narration, oninput: (e) => (draft.narration = e.target.value) }),
     ),
-    h('div', { class: 'row' }, save, draft.id && deleteVoucherButton(draft)),
+    h('div', { class: 'row' }, save,
+      draft.id && h('button', { type: 'button', class: 'btn write', onclick: () => voucherAction('duplicate') }, 'Duplicate (Alt+2)'),
+      draft.id && h('button', { type: 'button', class: 'btn write', onclick: () => voucherAction('cancel') }, 'Cancel voucher (Alt+X)'),
+      draft.id && deleteVoucherButton(draft)),
   );
   updateTotals();
 
@@ -591,13 +829,90 @@ function viewVoucher(id) {
       h('kbd', {}, Object.keys(SHORTCUTS).find((key) => SHORTCUTS[key] === type) ?? ''),
     ),
   );
+  // How the voucher is entered: single / double entry, or item invoice / accounting invoice / as voucher.
+  const setForm = (name) => {
+    localStorage.setItem(`form:${draft.type}`, name);
+    state.draft = { ...freshDraft(draft.type, draft.date), narration: draft.narration, insertBefore: draft.insertBefore };
+    render();
+  };
+  const modes = !draft.id && formsOf(draft.type).length > 1 && h('div', { class: 'tabs modes' },
+    kindKey && h('a', { class: 'tab', href: `#invoice/new/${kindKey}` }, 'Item Invoice'),
+    formsOf(draft.type).map((name) => h('button', { type: 'button', class: `tab${draft.form === name ? ' active' : ''}`, onclick: () => setForm(name) }, formLabel(draft.type, name))));
 
   return [
     h('h2', { class: 'screen' }, draft.id ? `Accounting Voucher Alteration — ${draft.type} No. ${numberOf(draft)}` : `Accounting Voucher Creation — ${draft.type}`),
     !draft.id && h('div', { class: 'tabs' }, tabs),
+    modes,
     form,
   ];
 }
+
+/* ── Alt+X cancel · Alt+D delete · Alt+2 duplicate · Alt+I insert ── */
+
+/** The voucher the keys act on: the open one, else the row in focus (or last touched) in Day Book / Ledger Vouchers. */
+function pickedVoucher() {
+  const [view, id] = route();
+  const wanted = view === 'voucher' ? id : document.activeElement?.dataset?.voucher || state.picked;
+  return state.allVouchers.find((v) => v.id === wanted);
+}
+
+async function voucherAction(name, v = pickedVoucher()) {
+  if (state.user.role === 'viewer') return;
+  if (!v) return toast('Pehle voucher chunein (Up / Down ya us par tap).', 'bad');
+  const label = `${typeLabel(v)} #${numberOf(v)}`;
+  if (blockedTypes().includes(v.type)) return toast('Is voucher type ki permission nahi hai.', 'bad');
+  if (name === 'remove') {
+    if (state.user.role !== 'owner') return toast('Delete sirf Owner kar sakta hai.', 'bad');
+    if (!(await kit.ask(`Delete ${label}?`))) return;
+    return run(null, async () => {
+      await api('DELETE', `vouchers/${v.id}`);
+      await loadBooks();
+      state.draft = null;
+      toast(`${label} delete ho gaya.`);
+      if (route()[0] === 'voucher') location.hash = '#daybook';
+      else render();
+    });
+  }
+  if (v.meta?.cancelled) return toast('Ye voucher cancel ho chuka hai.', 'bad');
+  if (name === 'cancel') {
+    if (!(await kit.ask(`Cancel ${label}? Number bana rahega, par accounts aur stock se hat jayega. Ye wapas nahi hota.`))) return;
+    return run(null, async () => {
+      await api('POST', `cancel/${v.id}`, {});
+      await loadBooks();
+      state.draft = null;
+      toast(`${label} cancel ho gaya.`);
+      if (route()[0] === 'voucher') location.hash = '#daybook';
+      else render();
+    });
+  }
+  if (name === 'duplicate') {
+    if (v.doc) return masters.copyDoc(v);
+    if (v.invoice) return biz.copyInvoice(v);
+    const copy = { ...draftFrom(v), id: null, number: undefined };
+    for (const key of ['voucherNo', 'irn', 'ackNo', 'ewayNo', 'signedQr', 'bankDate', 'chequeNo', 'payroll', 'tds']) delete copy.meta[key];
+    state.draft = copy;
+    toast(`${label} ki copy — badal kar save karein.`);
+  } else {
+    // Insert: a new voucher of the same type, on the same day, just above the chosen one.
+    if (!VOUCHER_TYPES.includes(v.type) || v.invoice) return toast('Insert (Alt+I) accounting voucher par chalta hai.', 'bad');
+    state.draft = { ...freshDraft(v.type, v.date), insertBefore: v.id };
+  }
+  if (location.hash === '#voucher') render();
+  else location.hash = '#voucher';
+}
+
+const voucherActions = () => h('div', { class: 'row vch-actions' },
+  [['duplicate', 'Alt+2', 'Duplicate'], ['insert', 'Alt+I', 'Insert'], ['cancel', 'Alt+X', 'Cancel'], ['remove', 'Alt+D', 'Delete']].map(([name, key, label]) =>
+    h('button', { type: 'button', class: `btn small ${name === 'remove' ? 'danger owner-only' : 'write'}`, onclick: () => voucherAction(name) }, h('u', {}, key), ` ${label}`)),
+  h('span', { class: 'muted small' }, 'Voucher chunein (Up / Down ya tap), phir key dabayein.'));
+
+document.addEventListener('focusin', (event) => {
+  const id = event.target.dataset?.voucher;
+  if (!id) return;
+  state.picked = id;
+  for (const a of document.querySelectorAll('a.picked')) a.classList.remove('picked');
+  event.target.classList.add('picked');
+});
 
 /** Cheque, bill ref, cost centre, currency, TDS / TCS, optional and post-dated. */
 function extraDetails(draft) {
@@ -644,8 +959,9 @@ function extraDetails(draft) {
 function switchType(type) {
   const draft = state.draft;
   const untouched = !draft || draft.lines.every((l) => !l.amount);
-  if (untouched) state.draft = { ...freshDraft(type, draft?.date), narration: draft?.narration ?? '' };
-  else draft.type = type;
+  // The lines of one type rarely fit another (Contra takes only cash / bank), so a new type starts clean.
+  if (!untouched && !confirm(`${draft.type} ki bhari hui lines hat jayengi. ${type} par jayein?`)) return;
+  state.draft = { ...freshDraft(type, draft?.date), narration: draft?.narration ?? '' };
   render();
 }
 
@@ -656,7 +972,7 @@ function deleteVoucherButton(voucher) {
       type: 'button',
       class: 'btn danger owner-only',
       onclick: () => {
-        if (!confirm(`${voucher.type} #${voucher.number} delete karein?`)) return;
+        if (!confirm(`${voucher.type} #${numberOf(voucher)} delete karein?`)) return;
         run(button, async () => {
           await api('DELETE', `vouchers/${voucher.id}`);
           await loadBooks();
@@ -704,6 +1020,7 @@ function viewDayBook() {
       ),
       printButton(),
     ),
+    state.user.role !== 'viewer' && voucherActions(),
     list.length > 500 && !state.filters.all && h('p', { class: 'muted' }, `Naye 500 dikh rahe hain (kul ${list.length}). `,
       h('button', { class: 'btn small', onclick: () => { state.filters.all = true; render(); } }, 'Sab dikhayein')),
     table(voucherHeaders, voucherRows([...list].reverse().slice(0, state.filters.all ? list.length : 500)), {
@@ -904,7 +1221,7 @@ function viewStatement(id) {
       const against = v.entries.filter((e) => Math.sign(e.amount) !== Math.sign(entry.amount)).map((e) => ledgerName(e.ledgerId));
       rows.push([
         showDate(v.date),
-        h('a', { href: `#voucher/${v.id}` }, `${v.type} #${numberOf(v)}`),
+        voucherLink(v),
         against.join(', '),
         entry.amount > 0 ? rupees(entry.amount) : '',
         entry.amount < 0 ? rupees(-entry.amount) : '',
@@ -914,9 +1231,10 @@ function viewStatement(id) {
   }
 
   return [
-    h('h2', {}, `${ledger.name} — statement`),
+    h('h2', {}, `Ledger Vouchers — ${ledger.name}`),
     h('div', { class: 'filters' }, dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), printButton()),
     h('p', {}, `Opening balance: ${formatDrCr(figures.opening)}`),
+    state.user.role !== 'viewer' && voucherActions(),
     monthlySummary(id, figures.opening, from, to),
     table([col('Tarikh'), col('Voucher'), col('Saamne wala'), num('Debit'), num('Credit'), num('Balance')], rows, {
       foot: [['', '', 'Closing', rupees(figures.debit), rupees(figures.credit), formatDrCr(figures.closing)]],
@@ -1141,6 +1459,15 @@ window.addEventListener('keydown', (event) => {
     state.filters.detailed = !state.filters.detailed;
     render();
     return;
+  }
+  // Day Book, Ledger Vouchers and an open voucher: Alt+X cancel, Alt+D delete, Alt+2 duplicate, Alt+I insert.
+  if (state.user && event.altKey && !event.ctrlKey && !event.metaKey && !document.querySelector('dialog[open]') && (['daybook', 'ledger'].includes(route()[0]) || (route()[0] === 'voucher' && route()[1]))) {
+    const action = { KeyX: 'cancel', KeyD: 'remove', Digit2: 'duplicate', KeyI: 'insert' }[event.code];
+    if (action) {
+      event.preventDefault();
+      voucherAction(action);
+      return;
+    }
   }
   classic.keys(event);
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;

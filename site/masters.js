@@ -1,5 +1,5 @@
 /** Masters, stock / order vouchers and payroll screens. */
-import { DOC_TYPES, INVOICE_KINDS, VOUCHER_TYPES, checkPayHead, groupLabel, groupList, priceName, rootGroup, toPaise, payslip } from './books.js';
+import { DOC_TYPES, INVOICE_KINDS, VOUCHER_TYPES, checkPayHead, computeManufacture, groupLabel, groupList, priceName, rootGroup, stockSummary, toPaise, payslip } from './books.js';
 import { salaryTax } from './extras-logic.js';
 
 export function masterViews(ui) {
@@ -91,7 +91,7 @@ export function masterViews(ui) {
 
   const allTypes = [...VOUCHER_TYPES, ...Object.keys(DOC_TYPES)].map((t) => [t, t]);
   Object.assign(MASTERS, {
-    numbering: ['Voucher Numbering', () => [['name', 'Voucher type', 'select', allTypes], ['prefix', 'Prefix — {FY} = 26-27, {MM} = mahina'], ['suffix', 'Suffix'], ['width', 'Kitne ank (0001 = 4)', 'number'], ['start', 'Shuru number', 'number'],
+    numbering: ['Voucher Numbering', () => [['name', 'Voucher type', 'select', allTypes], ['method', 'Numbering', 'select', [['', 'Automatic'], ['manual', 'Manual (number khud likhein)']]], ['prefix', 'Prefix — {FY} = 26-27, {MM} = mahina'], ['suffix', 'Suffix'], ['width', 'Kitne ank (0001 = 4)', 'number'], ['start', 'Shuru number', 'number'],
       ['restart', 'Dobara 1 se', 'select', [['', 'Kabhi nahi'], ['yearly', 'Har financial year'], ['monthly', 'Har mahine']]]]],
     vchclass: ['Voucher Classes (bill ke tay charges)', () => [['name', 'Class naam'], ['kind', 'Bill', 'select', Object.entries(INVOICE_KINDS).map(([k, v]) => [k, v.label])],
       ...[1, 2, 3].flatMap((n) => [[`l${n}`, `Charge ledger ${n}`, 'select', ledgers()], [`p${n}`, `% of items ${n}`, 'number'], [`a${n}`, `ya fixed ₹ ${n}`, 'money'], [`t${n}`, `Charge ${n} par GST lagega`, 'check']])]],
@@ -296,20 +296,219 @@ export function masterViews(ui) {
   let doc = null;
   const blank = (dir = 'out') => ({ itemId: '', qty: '', rate: '', godown: '', batch: '', expiry: '', dir });
 
+  /* ── Manufacturing Journal: "Manufacture of Materials" ──── */
+
+  const round3 = (n) => Math.round(n * 1000) / 1000;
+  const COST_NAMES = ['Labour', 'Electricity', 'Packaging', 'Freight Inward', 'Factory Overheads'];
+  const blankPart = () => ({ itemId: '', godown: '', qty: '', rate: '' });
+  const blankMfg = () => ({ itemId: '', qty: '1', godown: '', batch: '', bom: '', components: [blankPart()], byProducts: [], costs: [] });
+
+  function docFrom(v) {
+    const base = { id: v.id, type: v.type, date: v.date, narration: v.narration, partyId: v.doc.partyId, ref: v.doc.ref, extraCost: money(v.doc.extraCost),
+      lines: v.doc.lines.map((l) => ({ ...l, qty: String(l.qty), rate: money(l.rate) })), mfg: null };
+    const m = v.doc.mfg;
+    if (!m) return base;
+    const made = v.doc.lines.filter((l) => l.dir === 'in');
+    const product = made.find((l) => l.itemId === m.itemId) ?? made[0];
+    const part = (l) => ({ itemId: l.itemId, godown: l.godown || '', qty: String(l.qty), rate: money(l.rate) });
+    base.mfg = {
+      itemId: m.itemId, qty: String(m.qty), godown: product?.godown || '', batch: product?.batch || '', bom: m.bom || '',
+      components: v.doc.lines.filter((l) => l.dir !== 'in').map(part),
+      byProducts: made.filter((l) => l !== product).map((l) => ({ ...part(l), rate: l.alloc ? '' : money(l.rate), alloc: l.alloc ? String(l.alloc) : '' })),
+      costs: (m.costs ?? []).map((c) => ({ name: c.name, percent: c.percent ? String(c.percent) : '', amount: c.percent ? '' : money(c.amount) })),
+    };
+    return base;
+  }
+
+  /** Alt+2: the same stock voucher as a new one. */
+  function copyDoc(v) {
+    doc = { ...docFrom(v), id: null };
+    toast('Voucher ki copy — badal kar save karein.');
+    location.hash = `#doc/new/${Object.keys(DOC_TYPES).indexOf(v.type)}`;
+    render();
+  }
+
+  const journalTabs = (d) => h('div', { class: 'tabs modes' },
+    h('button', { type: 'button', class: `tab${d.mfg ? ' active' : ''}`, onclick: () => { d.mfg ??= blankMfg(); render(); } }, 'Manufacturing Journal'),
+    h('button', { type: 'button', class: `tab${d.mfg ? '' : ' active'}`, onclick: () => { d.mfg = null; render(); } }, 'Stock Journal (transfer)'));
+
+  function manufactureView(d, types) {
+    const m = d.mfg;
+    const stock = new Map(stockSummary(state.items, state.vouchers.filter((v) => v.id !== d.id)).map((r) => [r.item.id, r]));
+    const item = (id) => state.items.find((i) => i.id === id);
+    /** What one unit costs now: weighted average of the stock in hand, else the purchase price. */
+    const costOf = (id) => {
+      const row = stock.get(id);
+      return row?.closingQty > 0 && row.closingValue > 0 ? Math.round(row.closingValue / row.closingQty) : item(id)?.purchasePrice || item(id)?.openingRate || 0;
+    };
+    const boms = () => of('bom').filter((b) => b.data.itemId === m.itemId);
+    const loadBom = (bom) => {
+      const batch = Number(bom.data.qty) || 1;
+      const make = Number(m.qty) || 0;
+      m.bom = bom.name;
+      m.components = bomParts(bom.data).filter((p) => Number(p.qty) > 0).map((p) => {
+        const per = Number(p.qty) / batch;
+        return { itemId: p.itemId, godown: '', per, qty: String(round3(per * make)), rate: money(costOf(p.itemId)) };
+      });
+      state.dirty = true;
+    };
+    const parsed = () => {
+      const part = (l) => ({ itemId: l.itemId, godown: l.godown || '', qty: Number(l.qty || 0), rate: toPaise(l.rate || '0') ?? 0 });
+      return {
+        itemId: m.itemId, qty: Number(m.qty || 0), godown: m.godown, batch: m.batch, bom: m.bom,
+        components: m.components.filter((l) => l.itemId).map(part),
+        byProducts: m.byProducts.filter((l) => l.itemId).map((l) => ({ ...part(l), alloc: Number(l.alloc || 0) })),
+        costs: m.costs.filter((c) => c.name.trim() || c.amount || c.percent).map((c) => ({ name: c.name.trim(), percent: Number(c.percent || 0), amount: toPaise(c.amount || '0') ?? 0 })),
+      };
+    };
+
+    const summary = h('div', { class: 'mfg-summary' });
+    const outs = { components: [], byProducts: [], costs: [], hints: [] };
+    const update = () => {
+      const p = parsed();
+      const calc = computeManufacture(p);
+      // Rows without an item are not in `calc`; walk both lists together.
+      const fill = (rows, nodes, values) => { let n = 0; rows.forEach((row, i) => { nodes[i].textContent = (row.itemId ?? (row.name.trim() || row.amount || row.percent)) ? rupees(values[n++] ?? 0) : ''; }); };
+      fill(m.components, outs.components, calc.components.map((l) => l.value));
+      fill(m.byProducts, outs.byProducts, calc.byProducts.map((l) => l.value));
+      fill(m.costs, outs.costs, calc.costs.map((c) => c.amount));
+      m.components.forEach((l, i) => {
+        const have = stock.get(l.itemId)?.closingQty ?? 0;
+        const short = l.itemId && Number(l.qty || 0) > have;
+        outs.hints[i].textContent = l.itemId ? `Stock me: ${have} ${item(l.itemId)?.unit ?? ''}${short ? ' — kam hai, stock minus me jayega' : ''}` : '';
+        outs.hints[i].className = `small ${short ? 'error' : 'muted'}`;
+      });
+      const unit = item(m.itemId)?.unit ?? '';
+      const line = (label, value, cls = '') => h('div', { class: `sum-line ${cls}` }, h('span', {}, label), h('strong', {}, value));
+      summary.replaceChildren(
+        line('Cost of Components', rupees(calc.componentCost)),
+        line('Additional Cost of Manufacturing', rupees(calc.addlCost)),
+        line('Total Cost (Effective Cost)', rupees(calc.effectiveCost)),
+        line('Allocation to Co-Products / By-Products / Scrap', rupees(calc.byCost)),
+        line('Effective Cost of Primary Item', calc.primaryCost < 0 ? 'By-products ki cost zyada hai' : rupees(calc.primaryCost), calc.primaryCost < 0 ? 'bad' : ''),
+        line(`Effective Rate of Primary Item${unit ? ` (per ${unit})` : ''}`, rupees(calc.effectiveRate), 'rate'));
+    };
+
+    const bind = (object, key, more = {}) => ({ value: object[key], oninput: (e) => { object[key] = e.target.value; update(); }, ...more });
+    const pick = (object, key, options, attrs = {}) => select({ value: object[key], ...attrs, onchange: (e) => { object[key] = e.target.value; attrs.after?.(); update(); } }, options);
+    const others = () => [['', '—'], ...state.items.filter((i) => i.id !== m.itemId).map((i) => [i.id, `${i.name}${i.unit ? ` (${i.unit})` : ''}`])];
+    const remove = (list, index) => h('button', { type: 'button', class: 'btn icon', title: 'Hatayein', onclick: () => { list.splice(index, 1); state.dirty = true; render(); } }, '×');
+    const out = (bucket) => { const node = h('output', { class: 'num' }); outs[bucket].push(node); return node; };
+    const head = (cls, labels) => h('div', { class: `${cls} line-head` }, labels.map((l) => h('span', {}, l)));
+
+    const componentRow = (l, i) => {
+      const hint = h('div', { class: 'small muted' });
+      outs.hints.push(hint);
+      return h('div', { class: 'mfg-row comp' },
+        pick(l, 'itemId', others(), { 'aria-label': 'Component', 'data-create': 'item', after: () => { delete l.per; l.rate = money(costOf(l.itemId)); render(); } }),
+        pick(l, 'godown', names('godown'), { 'aria-label': 'Godown', 'data-create': 'godown' }),
+        h('input', { 'aria-label': 'Quantity', inputmode: 'decimal', placeholder: 'Qty', ...bind(l, 'qty', { onchange: () => delete l.per }) }),
+        h('input', { 'aria-label': 'Rate', inputmode: 'decimal', placeholder: 'Rate', ...bind(l, 'rate') }),
+        out('components'), remove(m.components, i), hint);
+    };
+    const byRow = (l, i) => h('div', { class: 'mfg-row by' },
+      pick(l, 'itemId', others(), { 'aria-label': 'Co-product / By-product / Scrap', 'data-create': 'item' }),
+      pick(l, 'godown', names('godown'), { 'aria-label': 'Godown', 'data-create': 'godown' }),
+      h('input', { 'aria-label': 'Quantity', inputmode: 'decimal', placeholder: 'Qty', ...bind(l, 'qty') }),
+      h('input', { 'aria-label': '% of cost allocation', class: 'alloc', inputmode: 'decimal', placeholder: '%', ...bind(l, 'alloc', { onchange: () => render() }) }),
+      h('input', { 'aria-label': 'Rate', inputmode: 'decimal', placeholder: l.alloc ? 'auto' : 'Rate', disabled: Boolean(Number(l.alloc)), ...bind(l, 'rate') }),
+      out('byProducts'), remove(m.byProducts, i));
+    const costRow = (c, i) => h('div', { class: 'mfg-row cost' },
+      h('input', { 'aria-label': 'Type of additional cost', class: 'cost-name', list: 'mfg-costs', maxlength: 60, placeholder: 'Labour, Electricity…', ...bind(c, 'name') }),
+      h('input', { 'aria-label': '% of component cost', inputmode: 'decimal', placeholder: '%', ...bind(c, 'percent', { onchange: () => render() }) }),
+      h('input', { 'aria-label': 'Amount', class: 'cost-amount', inputmode: 'decimal', placeholder: c.percent ? 'auto' : 'Amount', disabled: Boolean(Number(c.percent)), ...bind(c, 'amount') }),
+      out('costs'), remove(m.costs, i));
+    const adder = (label, cls, add) => h('button', { type: 'button', class: `btn small ${cls}`, onclick: () => { add(); state.dirty = true; render(); } }, label);
+
+    const button = h('button', { class: 'btn primary write', type: 'submit' }, 'Accept (Ctrl+A)');
+    const form = h('form', {
+      class: 'card mfg',
+      onsubmit: (event) => {
+        event.preventDefault();
+        run(button, async () => {
+          const p = parsed();
+          if (!p.itemId) throw new Error('Name of Product chunein.');
+          if (!(p.qty > 0)) throw new Error('Kitni quantity banani hai, wo daalein.');
+          if (!p.components.length) throw new Error('Kam se kam ek component daalein.');
+          if ([...p.components, ...p.byProducts].some((l) => !(l.qty > 0))) throw new Error('Har item ki quantity daalein.');
+          if (p.costs.some((c) => !c.name)) throw new Error('Additional cost ka naam daalein.');
+          if (computeManufacture(p).primaryCost < 0) throw new Error('By-products ki cost poori cost se zyada ho gayi.');
+          await api(d.id ? 'PUT' : 'POST', d.id ? `docs/${d.id}` : 'docs', { type: d.type, date: d.date, narration: d.narration, ref: d.ref, partyId: '', mfg: p });
+          await loadBooks();
+          toast('Manufacturing Journal save ho gaya — stock badal gaya.');
+          doc = null;
+          if (d.id) location.hash = '#daybook';
+          else render();
+        });
+      },
+    },
+      h('div', { class: 'row' },
+        labelled('Name of Product (tayyar maal)', select({ class: 'mfg-product', required: true, 'data-create': 'item', value: m.itemId, onchange: (e) => {
+          m.itemId = e.target.value;
+          m.bom = '';
+          // Bill of Materials of the product loads by itself; the rows stay open to change.
+          if (boms().length) loadBom(boms()[0]);
+          render();
+        } }, items())),
+        boms().length > 0 && labelled('Name of BOM', select({ class: 'mfg-bom', value: m.bom, onchange: (e) => {
+          const bom = boms().find((b) => b.name === e.target.value);
+          if (bom) loadBom(bom);
+          else m.bom = '';
+          render();
+        } }, [['', '— manual entry —'], ...boms().map((b) => [b.name, b.name])])),
+        labelled('Godown', select({ 'data-create': 'godown', value: m.godown, onchange: (e) => (m.godown = e.target.value) }, names('godown'))),
+        field(`Quantity${item(m.itemId)?.unit ? ` (${item(m.itemId).unit})` : ''}`, { class: 'mfg-qty', inputmode: 'decimal', required: true, value: m.qty, oninput: (e) => { m.qty = e.target.value; update(); },
+          // Components that came from the BOM follow the quantity being made.
+          onchange: () => { for (const l of m.components) if (l.per) l.qty = String(round3(l.per * (Number(m.qty) || 0))); render(); } }),
+        field('Batch / Lot', { maxlength: 40, value: m.batch, oninput: (e) => (m.batch = e.target.value) }),
+        field('Tarikh', { type: 'date', required: true, value: d.date, onchange: (e) => (d.date = e.target.value) })),
+      h('div', { class: 'mfg-grid' },
+        h('section', { class: 'mfg-side' },
+          h('h3', {}, 'Components (Consumption)'),
+          head('mfg-row comp', ['Name of Item', 'Godown', 'Quantity', 'Rate', 'Amount', '']),
+          m.components.map(componentRow),
+          adder('+ Component', 'add-comp', () => m.components.push(blankPart())),
+          h('p', { class: 'muted small' }, 'Save hote hi ye quantity stock se ghat jaati hai.')),
+        h('section', { class: 'mfg-side' },
+          h('h3', {}, 'Co-Product / By-Product / Scrap'),
+          head('mfg-row by', ['Name of Item', 'Godown', 'Quantity', '% of Cost', 'Rate', 'Amount', '']),
+          m.byProducts.map(byRow),
+          adder('+ Co-Product / By-Product / Scrap', 'add-by', () => m.byProducts.push({ ...blankPart(), alloc: '' })),
+          h('p', { class: 'muted small' }, '% of Cost bharein to poori cost ka utna hissa is item ko jaata hai; khali chhodein to Rate chalta hai.'),
+          h('h3', {}, 'Additional Cost of Manufacturing'),
+          head('mfg-row cost', ['Type of Cost', '% of Components', 'Amount', 'Value', '']),
+          m.costs.map(costRow),
+          h('datalist', { id: 'mfg-costs' }, COST_NAMES.map((n) => h('option', { value: n }))),
+          h('div', { class: 'row' }, COST_NAMES.slice(0, 3).filter((n) => !m.costs.some((c) => c.name === n)).map((n) => adder(`+ ${n}`, 'add-cost', () => m.costs.push({ name: n, percent: '', amount: '' }))),
+            adder('+ Other cost', 'add-cost-other', () => m.costs.push({ name: '', percent: '', amount: '' }))))),
+      summary,
+      h('p', { class: 'muted small' }, 'Tayyar maal aur by-products is cost par stock me jud jaate hain. Additional cost sirf maal ki value me judti hai — Labour / Electricity ka kharcha ledger me alag Payment / Journal se chadhayein.'),
+      field('Narration', { maxlength: 500, value: d.narration, oninput: (e) => (d.narration = e.target.value) }),
+      h('div', { class: 'row' }, button,
+        d.id && h('button', { type: 'button', class: 'btn danger owner-only', onclick: () => confirm('Delete karein?') && run(null, async () => { await api('DELETE', `vouchers/${d.id}`); await loadBooks(); doc = null; location.hash = '#daybook'; }) }, 'Delete'),
+        d.id && h('button', { type: 'button', class: 'btn', onclick: () => window.print() }, 'Print')));
+    update();
+    return [
+      h('h2', { class: 'screen' }, `Manufacturing Journal — Manufacture of Materials${d.id ? ' (Alteration)' : ''}`),
+      !d.id && h('div', { class: 'tabs' }, types.map((t, i) => h('a', { class: `tab${t === d.type ? ' active' : ''}`, href: `#doc/new/${i}` }, t))),
+      !d.id && journalTabs(d),
+      form,
+    ];
+  }
+
   function viewDoc(mode, value) {
     const types = Object.keys(DOC_TYPES);
     if (mode === 'edit') {
       const v = state.allVouchers.find((x) => x.id === value);
       if (!v?.doc) return [h('p', {}, 'Voucher nahi mila.')];
-      if (doc?.id !== v.id) {
-        doc = { id: v.id, type: v.type, date: v.date, narration: v.narration, partyId: v.doc.partyId, ref: v.doc.ref, extraCost: money(v.doc.extraCost),
-          lines: v.doc.lines.map((l) => ({ ...l, qty: String(l.qty), rate: money(l.rate) })) };
-      }
+      if (doc?.id !== v.id) doc = docFrom(v);
     } else {
       const type = types[Number(value)] ?? types[0];
-      if (!doc || doc.id || doc.type !== type) doc = { id: null, type, date: ui.workDate(), narration: '', partyId: '', ref: '', lines: type === 'Stock Journal' ? [blank('out'), blank('in')] : [blank()] };
+      // Alt+F7 opens the Manufacturing Journal; its "Stock Journal" tab is the plain transfer.
+      if (!doc || doc.id || doc.type !== type) doc = { id: null, type, date: ui.workDate(), narration: '', partyId: '', ref: '', lines: type === 'Stock Journal' ? [blank('out'), blank('in')] : [blank()], mfg: type === 'Stock Journal' ? blankMfg() : null };
     }
     const d = doc;
+    if (d.mfg) return manufactureView(d, types);
     const bind = (object, key) => ({ value: object[key], oninput: (e) => (object[key] = e.target.value), onchange: (e) => (object[key] = e.target.value) });
     const journal = d.type === 'Stock Journal';
     const button = h('button', { class: 'btn primary write', type: 'submit' }, 'Accept (Ctrl+A)');
@@ -369,6 +568,7 @@ export function masterViews(ui) {
     return [
       h('h2', { class: 'screen' }, `${d.type}${d.id ? ' — Alteration' : ''}`),
       !d.id && h('div', { class: 'tabs' }, types.map((t, i) => h('a', { class: `tab${t === d.type ? ' active' : ''}`, href: `#doc/new/${i}` }, t))),
+      !d.id && journal && journalTabs(d),
       form,
     ];
   }
@@ -453,7 +653,7 @@ export function masterViews(ui) {
     ];
   }
 
-  return { viewMasters, viewDoc, viewPayroll, editMaster, dialogForm, ledgerId, of, extra, names, select, labelled, hint, bomEditor, bomData, bomModel,
+  return { copyDoc, viewMasters, viewDoc, viewPayroll, editMaster, dialogForm, ledgerId, of, extra, names, select, labelled, hint, bomEditor, bomData, bomModel,
     /** F2 on an unsaved stock voucher moves its date. */
     setDate(date) { if (doc && !doc.id) doc.date = date; },
     reset() { doc = null; pay = null; } };

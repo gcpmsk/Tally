@@ -172,14 +172,27 @@ try {
     await atHash('#home');
   });
 
-  await step('Alt+F7: manufacturing journal from the BOM', async () => {
+  await step('Alt+F7: Manufacture of Materials — BOM loads, additional cost, effective rate', async () => {
     await key('Alt+F7');
     await atHash('#doc/new/10');
-    await page.locator('.page form label.field', { hasText: 'Manufacturing' }).locator('select').selectOption({ index: 1 });
-    await page.waitForFunction(() => document.querySelectorAll('.item-line').length === 2);
-    assert.equal(await page.locator('.item-line').first().locator('input').first().inputValue(), '20'); // 2 Kg × 10
+    await page.locator('.mfg-product').waitFor();
+    assert.ok((await pageText()).includes('Components (Consumption)') && (await pageText()).includes('Additional Cost of Manufacturing'));
+    await page.locator('.mfg-product').selectOption({ label: 'Steel Box' });
+    await page.locator('.mfg-qty').fill('10');
+    await page.locator('.mfg-qty').press('Tab');
+    const part = page.locator('.mfg-row.comp:not(.line-head)');
+    await page.waitForFunction(() => document.querySelector('.mfg-row.comp:not(.line-head) input')?.value === '20'); // 2 Kg × 10
+    assert.equal(await part.locator('input').nth(1).inputValue(), '50.00');
+    await page.locator('.add-cost').first().click(); // Labour
+    await page.locator('.cost-amount').fill('200');
+    assert.equal(await page.locator('.sum-line.rate strong').innerText(), '₹ 120.00'); // (20 × 50 + 200) / 10
+    await shot('desktop-manufacturing');
     await key('Control+a');
     await saved(1);
+    const b = await books();
+    const stock = Object.fromEntries(b.vouchers[0].doc.lines.map((l) => [l.name, [l.dir, l.qty]]));
+    assert.deepEqual(stock, { 'Steel Sheet': ['out', 20], 'Steel Box': ['in', 10] });
+    assert.equal(b.vouchers[0].doc.mfg.effectiveRate, 12_000);
   });
 
   await step('F10: sales item invoice with GST', async () => {
@@ -218,9 +231,9 @@ try {
     await shot('desktop-trial-balance');
     await go('#reports/bs');
     assert.equal(await page.locator('#difference').innerText(), 'Difference: ₹ 0.00');
-    assert.equal((await pageText()).split('Total: ₹ 10,816.00').length, 3, 'both sides total 10,816.00');
+    assert.equal((await pageText()).split('Total: ₹ 10,896.00').length, 3, 'both sides total 10,896.00');
     await go('#reports/stock');
-    assert.ok((await pageText()).includes('4,400.00'), 'closing stock 4,400.00');
+    assert.ok((await pageText()).includes('4,480.00'), 'closing stock 4,480.00'); // 80 Kg × 50 + 4 boxes × 120
     await go('#daybook');
     assert.equal(await page.locator('.page tbody tr').count(), 3);
     await go('#home');
@@ -270,6 +283,32 @@ try {
     await atHash('#settings/config');
     await key('F3');
     await atHash('#company');
+  });
+
+  await step('Day Book: Alt+2 duplicate, Alt+X cancel, Alt+D delete; books still tally', async () => {
+    const pick = async () => { await go('#daybook'); await page.locator('a[data-voucher]').first().focus(); };
+    await pick();
+    assert.ok((await page.locator('a[data-voucher]').first().innerText()).startsWith('Receipt'));
+    await key('Alt+2');
+    await atHash('#voucher');
+    assert.equal(await page.locator('input.amount').first().inputValue(), '1416.00');
+    await key('Control+a');
+    await saved(4);
+    await pick();
+    await key('Alt+x');
+    await box.waitFor();
+    await key('y');
+    await page.waitForFunction(async () => (await (await fetch('/api/books')).json()).vouchers.filter((v) => v.meta?.cancelled).length === 1, null, { polling: 300 });
+    await page.waitForFunction(() => document.querySelector('a[data-voucher]')?.textContent.includes('(Cancelled)'));
+    await go('#reports/trial');
+    assert.equal(await page.locator('#difference').innerText(), 'Difference: ₹ 0.00');
+    assert.ok((await pageText()).includes('Total Debit: ₹ 11,416.00'), 'a cancelled voucher is out of the books');
+    await pick();
+    await key('Alt+d');
+    await box.waitFor();
+    await key('y');
+    await saved(3);
+    await go('#home');
   });
 
   await step('phone and tablet: nothing overflows, every button is there, touch works', async () => {

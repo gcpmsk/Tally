@@ -34,8 +34,7 @@ P2) IS PHASE ME BANA
   backup, aur restore jo nayi company bana kar khulta hai
 
 P3) TALLYPRIME SILVER / GOLD SE ABHI BHI ALAG - DHYAN DEIN
-- Voucher entry ka form pehle jaisa hi hai (Dr / Cr lines); Tally ki By / To wali
-  screen aur bill-wise ka New Ref / Agst Ref pop-up nahi bana
+- Voucher entry me Dr / Cr lines hain; Tally ki By / To wali screen nahi bani
 - Reports ka layout Tally jaisa column-wise nahi hai
 - Compound unit sirf master me hai: Box ko Nos me apne aap nahi badalta, aur Tally
   XML me simple unit ki tarah jaata hai
@@ -52,6 +51,48 @@ P3) TALLYPRIME SILVER / GOLD SE ABHI BHI ALAG - DHYAN DEIN
 - Asli TallyPrime ki screen se saath rakh kar milaan nahi hua
 - PC installer ab build me apne aap nahi jaata (deploy chhota rahe). /pc ka download
   chalu rakhna ho to Cloudflare me WITH_INSTALLER = 1 jodein
+
+PHASE 2 (26-12-2026): SAARE VOUCHER, MANUFACTURING JOURNAL, PAKKI DOUBLE ENTRY
+=============================================================================
+Q1) IS PHASE ME BANA
+- Double entry: Dr = Cr na ho to voucher save nahi hota. Jaanch teen jagah hai:
+  screen par, server par, aur database me likhte waqt (farak ho to poora voucher
+  wapas ho jaata hai). Contra me sirf Cash / Bank; Payment me Cash / Bank Credit;
+  Receipt me Cash / Bank Debit
+- Voucher No. Automatic ya Manual (Masters → Voucher Numbering → Numbering),
+  Reference no., Reference date, Narration
+- Bill-wise pop-up: New Ref, Agst Ref (pending bills ki list ke saath), Advance,
+  On Account; ek amount kai bills me bant sakti hai, jod barabar hona zaroori
+- F4 Contra, F5 Payment, F6 Receipt: Single Entry aur Double Entry dono
+- F7 Journal; F8 Sales, F9 Purchase, Alt+F6 Credit Note, Alt+F5 Debit Note:
+  Item Invoice, Accounting Invoice (ledger + GST %, discount, round off, party ke
+  state se CGST + SGST ya IGST) aur As Voucher
+- Alt+F7 Manufacturing Journal (Manufacture of Materials): Name of Product, BOM,
+  Godown, Quantity; baayein Components (Consumption), daayein Co-Product /
+  By-Product / Scrap (% of cost ya rate) aur Additional Cost (Labour, Electricity,
+  Packaging…); Effective Rate of Primary Item apne aap; save par components stock
+  se ghat-te hain, tayyar maal aur by-products jud jaate hain
+- Day Book, Ledger Vouchers aur khule voucher me: Alt+2 Duplicate, Alt+I Insert,
+  Alt+X Cancel, Alt+D Delete (button bhi hain)
+
+Q2) DHYAN DEIN
+- Manufacturing ki Additional Cost sirf stock ki value me judti hai, ledger me
+  nahi. Labour / Electricity ka kharcha alag Payment / Journal se chadhayein,
+  warna munafa utna zyada dikhega (Tally me bhi aisa hi hai)
+- Component ka stock kam ho to chetavni aati hai par save ho jaata hai (stock minus)
+- Cancel (Alt+X) wapas nahi hota: number rehta hai, entry aur stock hat jaate hain
+- Insert (Alt+I) sirf accounting voucher par, usi tarikh par; us type ke baad wale
+  number ek-ek badh jaate hain. Manual numbering me number nahi badalte
+- Alt+D / Alt+I jaisi keys kuch browser (Windows Chrome / Edge) khud le sakte hain —
+  tab upar ke button dabayein. Asli Windows browser par test nahi hua
+- Accounting Invoice me HSN, cess, reverse charge nahi; uske liye Item Invoice
+- Manufacturing screen Tally jaisi bani hai, pixel-by-pixel wahi nahi; Tally XML me
+  ye saadharan Stock Journal ki tarah jaata hai (cost sheet nahi jaati)
+- Test local D1 par hue (rules, API, headless Chromium). Live Cloudflare D1 par
+  nahi. Live par pehli baar khulte hi vouchers table me ek naya column (seq) judta hai
+- Browser me click karke test: Manufacturing, Sales item invoice, Sales accounting
+  invoice, Payment (single), Receipt (bill-wise), Duplicate / Insert / Cancel / Delete.
+  Contra, Journal, Purchase, Credit / Debit Note sirf rules aur API se test hue
 
 A) PICHHLI BAAR BAN GAYA
 -------------------

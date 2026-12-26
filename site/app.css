@@ -185,3 +185,21 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
   body { background: #fff; }
   .table-wrap { border: 0; overflow: visible; }
 }
+
+/* roles: the server enforces these; this only hides what would be refused */
+body[data-role='viewer'] .write, body[data-role='viewer'] .owner-only, body[data-role='staff'] .owner-only { display: none !important; }
+
+a.btn { text-decoration: none; text-align: center; }
+.item-line { display: grid; grid-template-columns: 2fr repeat(4, 1fr) auto; gap: 0.4rem; margin-bottom: 0.6rem; align-items: end; }
+.item-line .field { margin: 0; }
+.low { color: var(--red); font-weight: 600; }
+.check { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.75rem; }
+.check input { width: auto; }
+.invoice h2 { text-align: center; }
+.pre { white-space: pre-line; }
+@media (max-width: 40rem) {
+  .item-line { grid-template-columns: repeat(2, 1fr); border-bottom: 1px solid var(--border); padding-bottom: 0.6rem; }
+  .item-line .wide-cell { grid-column: 1 / -1; }
+}
+@media print { .invoice { border: 0; padding: 0; } }
+body[data-role='viewer'] .nav a[href='#voucher'], body[data-role='viewer'] .nav a[href='#invoice'] { display: none; }

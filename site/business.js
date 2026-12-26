@@ -1,0 +1,524 @@
+/**
+ * Items, GST invoices, stock / GST / outstanding reports and settings.
+ * UI helpers come from app.js; all user text goes into the page through h().
+ */
+import { INVOICE_KINDS, computeInvoice, formatMoney, gstSummary, outstanding, stockSummary, toPaise } from './books.js';
+
+export function businessViews(ui) {
+  const { state, h, field, table, col, num, rupees, showDate, today, toast, api, run, loadBooks, render, ledgerDialog } = ui;
+
+  let draft = null;
+  let members = null;
+
+  const plain = (paise) => (paise ? (paise / 100).toFixed(2) : '');
+  const selectField = (label, attrs, options) => h('label', { class: 'field' }, h('span', {}, label), h('select', attrs, options));
+  const option = (value, label) => h('option', { value }, label);
+  const printButton = () => h('button', { class: 'btn small', onclick: () => window.print() }, 'Print / PDF');
+
+  function download(name, content, type) {
+    const link = h('a', { href: URL.createObjectURL(new Blob([content], { type })), download: name });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  function csvButton(name, rows) {
+    // A leading = + - @ would run as a formula in Excel, so quote it as text.
+    const cell = (v) => {
+      const s = String(v ?? '');
+      const safe = typeof v === 'string' && /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
+    const csv = () => `\ufeff${rows.map((r) => r.map(cell).join(',')).join('\r\n')}`;
+    return h('button', { class: 'btn small', onclick: () => download(`${name}.csv`, csv(), 'text/csv') }, 'Excel (CSV)');
+  }
+
+  /** A form that saves through the API, then reloads the books. */
+  function apiForm(attrs, buttonLabel, submit, ...children) {
+    const button = h('button', { class: 'btn primary', type: 'submit' }, buttonLabel);
+    const form = h(
+      'form',
+      {
+        ...attrs,
+        onsubmit: (event) => {
+          event.preventDefault();
+          run(button, () => submit(Object.fromEntries(new FormData(form))));
+        },
+      },
+      children,
+      h('div', { class: 'row' }, button),
+    );
+    return form;
+  }
+
+  /* ── items ─────────────────────────────────────────────── */
+
+  const number = (text, label) => {
+    const value = Number(String(text || '0').replace(/,/g, ''));
+    if (!Number.isFinite(value) || value < 0) throw new Error(`${label} me sahi number daalein.`);
+    return value;
+  };
+  const money = (text, label) => {
+    const value = toPaise(text || '0');
+    if (value === null) throw new Error(`${label} me sahi amount daalein.`);
+    return value;
+  };
+
+  function itemDialog(item) {
+    const dialog = h('dialog', { onclose: () => dialog.remove() });
+    const input = (label, name, value, extra = {}) => field(label, { name, value: value ?? '', ...extra });
+    dialog.append(
+      h('h3', {}, item ? 'Item badlein' : 'Naya item'),
+      apiForm(
+        {},
+        'Save',
+        async (v) => {
+          await api(item ? 'PUT' : 'POST', item ? `items/${item.id}` : 'items', {
+            name: v.name,
+            unit: v.unit,
+            hsn: v.hsn,
+            gst: number(v.gst, 'GST'),
+            salePrice: money(v.salePrice, 'Sale rate'),
+            purchasePrice: money(v.purchasePrice, 'Purchase rate'),
+            openingQty: number(v.openingQty, 'Opening qty'),
+            openingRate: money(v.openingRate, 'Opening rate'),
+            reorder: number(v.reorder, 'Kam stock alert'),
+          });
+          await loadBooks();
+          dialog.close();
+          toast('Item save ho gaya.');
+          render();
+        },
+        input('Naam', 'name', item?.name, { required: true, maxlength: 80 }),
+        h('div', { class: 'row' }, input('Unit', 'unit', item?.unit ?? 'Nos', { maxlength: 10 }), input('HSN / SAC', 'hsn', item?.hsn, { maxlength: 8 })),
+        input('GST %', 'gst', item?.gst ?? 18, { inputmode: 'decimal' }),
+        h('div', { class: 'row' }, input('Sale rate', 'salePrice', plain(item?.salePrice)), input('Purchase rate', 'purchasePrice', plain(item?.purchasePrice))),
+        h('div', { class: 'row' }, input('Opening qty', 'openingQty', item?.openingQty), input('Opening rate (cost)', 'openingRate', plain(item?.openingRate))),
+        input('Kam stock alert (qty)', 'reorder', item?.reorder),
+      ),
+      h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Cancel'),
+    );
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  function viewItems() {
+    const rows = stockSummary(state.items, state.vouchers).map(({ item, closingQty }) => {
+      const remove = h(
+        'button',
+        {
+          class: 'btn small danger owner-only',
+          onclick: () => {
+            if (!confirm(`Item "${item.name}" delete karein?`)) return;
+            run(remove, async () => {
+              await api('DELETE', `items/${item.id}`);
+              await loadBooks();
+              render();
+            });
+          },
+        },
+        'Delete',
+      );
+      return [
+        h('div', {}, item.name, item.hsn && h('div', { class: 'muted small' }, `HSN ${item.hsn}`)),
+        h('span', { class: item.reorder && closingQty <= item.reorder ? 'low' : null }, `${closingQty} ${item.unit}`),
+        `${item.gst}%`,
+        rupees(item.salePrice),
+        h('div', { class: 'row end' }, h('button', { class: 'btn small write', onclick: () => itemDialog(item) }, 'Edit'), remove),
+      ];
+    });
+    return [
+      h('div', { class: 'row between' }, h('h2', {}, 'Items / Stock'), h('button', { class: 'btn primary write', onclick: () => itemDialog() }, '+ Naya item')),
+      table([col('Item'), num('Stock'), num('GST'), num('Sale rate'), num('')], rows),
+    ];
+  }
+
+  /* ── invoice entry ─────────────────────────────────────── */
+
+  const blankLine = () => ({ itemId: '', qty: '1', rate: '', disc: '', gst: 0 });
+  const stateCode = (gstin) => (gstin || '').slice(0, 2);
+  const isInterstate = (partyGstin) => Boolean(partyGstin && state.profile.gstin) && stateCode(partyGstin) !== stateCode(state.profile.gstin);
+
+  const parsedLines = () =>
+    draft.lines
+      .filter((l) => l.itemId)
+      .map((l) => ({ itemId: l.itemId, qty: Number(l.qty), rate: toPaise(l.rate || '0'), disc: Number(l.disc || 0), gst: Number(l.gst) }));
+
+  function freshInvoice(kind) {
+    return { id: null, kind, date: today(), partyId: '', ref: '', narration: '', interstate: false, lines: [blankLine()] };
+  }
+
+  function editInvoice(v) {
+    const inv = v.invoice;
+    draft = {
+      id: v.id,
+      kind: inv.kind,
+      date: v.date,
+      partyId: inv.party.id,
+      ref: inv.ref,
+      narration: v.narration,
+      interstate: inv.interstate,
+      lines: inv.lines.map((l) => ({ itemId: l.itemId, qty: String(l.qty), rate: (l.rate / 100).toFixed(2), disc: l.disc || '', gst: l.gst })),
+    };
+    location.hash = `#invoice/edit/${v.id}`;
+  }
+
+  function invoiceForm() {
+    const kind = INVOICE_KINDS[draft.kind];
+    const buying = kind.group === 'Purchase Accounts';
+    const totals = h('p', { class: 'totals ok' });
+    const update = () => {
+      const lines = parsedLines().filter((l) => l.qty > 0 && l.rate !== null);
+      const t = computeInvoice(lines, draft.interstate);
+      const tax = draft.interstate ? `IGST ${rupees(t.igst)}` : `CGST ${rupees(t.cgst)} · SGST ${rupees(t.sgst)}`;
+      totals.textContent = `Taxable ${rupees(t.taxable)} · ${tax} · Total ${rupees(t.total)}`;
+    };
+
+    const parties = state.ledgers.filter((l) => ['Sundry Debtors', 'Sundry Creditors', 'Cash-in-Hand', 'Bank Accounts'].includes(l.group));
+    const cell = (label, control, wide) => h('label', { class: `field${wide ? ' wide-cell' : ''}` }, h('span', {}, label), control);
+    const input = (line, key) =>
+      h('input', {
+        inputmode: 'decimal',
+        value: line[key],
+        oninput: (e) => {
+          line[key] = e.target.value;
+          update();
+        },
+      });
+
+    const lineRow = (line, index) =>
+      h(
+        'div',
+        { class: 'item-line' },
+        cell(
+          'Item',
+          h(
+            'select',
+            {
+              value: line.itemId,
+              onchange: (e) => {
+                const item = state.items.find((i) => i.id === e.target.value);
+                line.itemId = e.target.value;
+                if (item) Object.assign(line, { rate: plain(buying ? item.purchasePrice : item.salePrice), gst: item.gst });
+                render();
+              },
+            },
+            option('', '— item chunein —'),
+            state.items.map((i) => option(i.id, i.name)),
+          ),
+          true,
+        ),
+        cell('Qty', input(line, 'qty')),
+        cell('Rate', input(line, 'rate')),
+        cell('Disc %', input(line, 'disc')),
+        cell('GST %', input(line, 'gst')),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn icon',
+            title: 'Line hatayein',
+            disabled: draft.lines.length <= 1,
+            onclick: () => {
+              draft.lines.splice(index, 1);
+              render();
+            },
+          },
+          '×',
+        ),
+      );
+
+    const form = apiForm(
+      { class: 'card' },
+      draft.id ? 'Badlav save karein' : 'Invoice save karein',
+      async () => {
+        const lines = parsedLines();
+        if (!lines.length) throw new Error('Kam se kam ek item daalein.');
+        if (lines.some((l) => !(l.qty > 0) || l.rate === null)) throw new Error('Quantity aur rate sahi daalein.');
+        const { id } = await api(draft.id ? 'PUT' : 'POST', draft.id ? `invoices/${draft.id}` : 'invoices', { ...draft, lines });
+        const savedId = draft.id ?? id;
+        await loadBooks();
+        draft = null;
+        toast('Invoice save ho gaya.');
+        location.hash = `#voucher/${savedId}`;
+      },
+      h(
+        'div',
+        { class: 'row' },
+        field('Tarikh', { type: 'date', required: true, value: draft.date, onchange: (e) => (draft.date = e.target.value) }),
+        field(buying ? 'Supplier bill no.' : 'Reference no.', { maxlength: 40, value: draft.ref, oninput: (e) => (draft.ref = e.target.value) }),
+      ),
+      selectField(
+        'Party (customer / supplier / cash)',
+        {
+          required: true,
+          value: draft.partyId,
+          onchange: (e) => {
+            draft.partyId = e.target.value;
+            draft.interstate = isInterstate(state.ledgers.find((l) => l.id === draft.partyId)?.gstin);
+            render();
+          },
+        },
+        [option('', '— party chunein —'), parties.map((l) => option(l.id, `${l.name} (${l.group})`))],
+      ),
+      h(
+        'label',
+        { class: 'check' },
+        h('input', {
+          type: 'checkbox',
+          checked: draft.interstate,
+          onchange: (e) => {
+            draft.interstate = e.target.checked;
+            update();
+          },
+        }),
+        'Dusre state ka (IGST lagega)',
+      ),
+      draft.lines.map(lineRow),
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { type: 'button', class: 'btn small', onclick: () => (draft.lines.push(blankLine()), render()) }, '+ Item line'),
+        h('button', { type: 'button', class: 'btn small', onclick: () => itemDialog() }, '+ Naya item'),
+        h('button', { type: 'button', class: 'btn small', onclick: () => ledgerDialog() }, '+ Nayi party'),
+      ),
+      totals,
+      field('Narration', { maxlength: 500, value: draft.narration, oninput: (e) => (draft.narration = e.target.value) }),
+    );
+    update();
+    return form;
+  }
+
+  function viewInvoice(mode, value) {
+    if (state.user.role === 'viewer') return [h('p', {}, 'Aapke paas sirf dekhne ki permission hai.')];
+    const kind = Object.hasOwn(INVOICE_KINDS, value) ? value : 'sales';
+    if (mode === 'edit' && draft?.id !== value) return [h('a', { href: `#voucher/${value}` }, 'Invoice kholein')];
+    if (mode !== 'edit' && (!draft || draft.id || (mode === 'new' && draft.kind !== kind))) draft = freshInvoice(mode === 'new' ? kind : 'sales');
+    return [
+      h('h2', {}, `${INVOICE_KINDS[draft.kind].label}${draft.id ? ' badlein' : ''}`),
+      !draft.id &&
+        h(
+          'div',
+          { class: 'tabs' },
+          Object.entries(INVOICE_KINDS).map(([key, k]) => h('a', { class: `tab${key === draft.kind ? ' active' : ''}`, href: `#invoice/new/${key}` }, k.label)),
+        ),
+      invoiceForm(),
+    ];
+  }
+
+  /* ── printable invoice ─────────────────────────────────── */
+
+  function invoiceDocument(v) {
+    const inv = v.invoice;
+    const p = state.profile;
+    const taxHeads = inv.interstate ? [['IGST', 'igst']] : [['CGST', 'cgst'], ['SGST', 'sgst']];
+    const remove = h(
+      'button',
+      {
+        class: 'btn small danger owner-only',
+        onclick: () => {
+          if (!confirm(`${v.type} #${v.number} delete karein?`)) return;
+          run(remove, async () => {
+            await api('DELETE', `vouchers/${v.id}`);
+            await loadBooks();
+            toast('Invoice delete ho gaya.');
+            location.hash = '#daybook';
+          });
+        },
+      },
+      'Delete',
+    );
+    const headers = [col('Item'), col('HSN'), num('Qty'), num('Rate'), num('Disc'), num('GST'), num('Taxable')];
+    const foot = (label, amount) => ['', '', '', '', '', label, rupees(amount)];
+    return [
+      h('div', { class: 'row filters' }, printButton(), h('button', { class: 'btn small write', onclick: () => editInvoice(v) }, 'Edit'), remove),
+      h(
+        'article',
+        { class: 'card invoice' },
+        h('h2', {}, inv.kind === 'sales' ? 'TAX INVOICE' : INVOICE_KINDS[inv.kind].label.toUpperCase()),
+        h('strong', {}, state.user.company),
+        h('div', { class: 'pre small' }, [p.address, p.phone && `Phone: ${p.phone}`, p.gstin && `GSTIN: ${p.gstin}`].filter(Boolean).join('\n')),
+        h('p', {}, `No. ${v.number} · Tarikh ${showDate(v.date)}${inv.ref ? ` · Ref ${inv.ref}` : ''}`),
+        h('div', { class: 'muted small' }, 'Party'),
+        h('strong', {}, inv.party.name),
+        h('div', { class: 'pre small' }, [inv.party.address, inv.party.gstin && `GSTIN: ${inv.party.gstin}`].filter(Boolean).join('\n')),
+        table(
+          headers,
+          inv.lines.map((l) => [l.name, l.hsn, `${l.qty} ${l.unit}`, formatMoney(l.rate), l.disc ? `${l.disc}%` : '', `${l.gst}%`, formatMoney(l.taxable)]),
+          {
+            foot: [
+              foot('Taxable', inv.taxable),
+              ...taxHeads.map(([label, key]) => foot(label, inv[key])),
+              inv.roundOff ? foot('Round off', inv.roundOff) : null,
+              foot('TOTAL', inv.total),
+            ].filter(Boolean),
+          },
+        ),
+        v.narration && h('p', { class: 'small' }, v.narration),
+        h('p', { class: 'row end' }, `${state.user.company} — Authorised Signatory`),
+      ),
+    ];
+  }
+
+  /* ── reports ───────────────────────────────────────────── */
+
+  const reports = {
+    stock({ from, to }) {
+      const rows = stockSummary(state.items, state.vouchers, { from, to });
+      const total = rows.reduce((t, r) => t + r.closingValue, 0);
+      return [
+        csvButton('stock-summary', [
+          ['Item', 'Unit', 'Opening', 'In', 'Out', 'Closing', 'Value'],
+          ...rows.map((r) => [r.item.name, r.item.unit, r.openingQty, r.inQty, r.outQty, r.closingQty, r.closingValue / 100]),
+        ]),
+        table(
+          [col('Item'), num('Opening'), num('In'), num('Out'), num('Closing'), num('Value')],
+          rows.map((r) => [r.item.name, r.openingQty, r.inQty, r.outQty, `${r.closingQty} ${r.item.unit}`, rupees(r.closingValue)]),
+          { foot: [['Total', '', '', '', '', rupees(total)]] },
+        ),
+        h('p', { class: 'muted small' }, 'Value weighted average cost par. Stock sirf item invoice se badalta hai.'),
+      ];
+    },
+
+    gst({ from, to }) {
+      const g = gstSummary(state.vouchers, { from, to });
+      const line = (label, t) => [label, rupees(t.taxable), rupees(t.cgst), rupees(t.sgst), rupees(t.igst)];
+      const signed = ({ voucher: v, sign }) => {
+        const i = v.invoice;
+        return [showDate(v.date), `${v.type} #${v.number}`, i.party.name, i.party.gstin, ...[i.taxable, i.cgst, i.sgst, i.igst, i.total].map((n) => (sign * n) / 100)];
+      };
+      const csvHead = ['Date', 'Voucher', 'Party', 'GSTIN', 'Taxable', 'CGST', 'SGST', 'IGST', 'Total'];
+      return [
+        h('div', { class: 'row' }, csvButton('gstr1-sales', [csvHead, ...g.rows.filter((r) => r.outward).map(signed)]), csvButton('purchase-register', [csvHead, ...g.rows.filter((r) => !r.outward).map(signed)])),
+        h('h3', {}, 'Summary (GSTR-3B jaisa)'),
+        table([col(''), num('Taxable'), num('CGST'), num('SGST'), num('IGST')], [line('Sales (output)', g.outward), line('Purchase (input)', g.inward)]),
+        h('p', { class: 'result' }, `${g.netPayable < 0 ? 'Input credit bacha' : 'GST dena hai'}: ${rupees(Math.abs(g.netPayable))}`),
+        h('h3', {}, 'HSN summary (sales)'),
+        table([col('HSN'), num('GST %'), num('Qty'), num('Taxable'), num('Tax')], g.hsn.map((r) => [r.hsn || '—', `${r.gst}%`, r.qty, rupees(r.taxable), rupees(r.tax)])),
+        h('p', { class: 'muted small' }, 'Sirf item invoices se bana hai. Ye GST portal par filing nahi karta; bharne se pehle CA se milaayein.'),
+      ];
+    },
+
+    outstanding({ to }) {
+      const asOf = to || today();
+      return ['Sundry Debtors', 'Sundry Creditors'].map((group) => {
+        const rows = outstanding(state.ledgers, state.vouchers, group, asOf);
+        return [
+          h('h3', {}, group === 'Sundry Debtors' ? 'Lene hain (Receivables)' : 'Dene hain (Payables)'),
+          table(
+            [col('Party'), num('Total'), num('0-30 din'), num('31-60'), num('61-90'), num('90+')],
+            rows.map((r) => [h('a', { href: `#ledger/${r.id}` }, r.name), rupees(r.total), ...r.buckets.map(rupees)]),
+          ),
+        ];
+      });
+    },
+  };
+
+  /* ── settings ──────────────────────────────────────────── */
+
+  function usersCard() {
+    if (!members) {
+      api('GET', 'members').then(
+        (data) => {
+          members = data.members;
+          render();
+        },
+        (err) => toast(err.message, 'bad'),
+      );
+      return h('p', {}, 'Users load ho rahe hain…');
+    }
+    const rows = members.map((m) => {
+      const remove = h(
+        'button',
+        {
+          class: 'btn small danger',
+          onclick: () => {
+            if (!confirm(`${m.email} ko hatayein?`)) return;
+            run(remove, async () => {
+              await api('DELETE', `members/${m.id}`);
+              members = null;
+              render();
+            });
+          },
+        },
+        'Hatayein',
+      );
+      return [m.email, m.role === 'staff' ? 'Staff (entry)' : 'Viewer (sirf dekhna)', remove];
+    });
+    return [
+      table([col('Email'), col('Role'), num('')], rows, { empty: 'Abhi sirf aap hain.' }),
+      apiForm(
+        { class: 'card' },
+        '+ User jodein',
+        async (v) => {
+          await api('POST', 'members', v);
+          members = null;
+          toast('User jud gaya. Use email aur password de dein.');
+          render();
+        },
+        field('Email', { name: 'email', type: 'email', required: true, maxlength: 120, autocomplete: 'off' }),
+        field('Password (kam se kam 8)', { name: 'password', type: 'password', required: true, minlength: 8, maxlength: 128, autocomplete: 'new-password' }),
+        selectField('Role', { name: 'role' }, [option('staff', 'Staff — entry aur edit, delete nahi'), option('viewer', 'Viewer — sirf dekhna')]),
+      ),
+    ];
+  }
+
+  function viewSettings() {
+    const owner = state.user.role === 'owner';
+    const p = state.profile;
+    const backup = () =>
+      download(`backup-${today()}.json`, JSON.stringify({ company: state.user.company, profile: p, ledgers: state.ledgers, items: state.items, vouchers: state.vouchers }, null, 2), 'application/json');
+    return [
+      owner && [
+        h('h2', {}, 'Company'),
+        apiForm(
+          { class: 'card' },
+          'Save',
+          async (v) => {
+            await api('PUT', 'profile', v);
+            state.user.company = v.company.trim();
+            await loadBooks();
+            toast('Company details save ho gayi.');
+            render();
+          },
+          field('Company ka naam', { name: 'company', required: true, maxlength: 80, value: state.user.company }),
+          field('GSTIN', { name: 'gstin', maxlength: 15, value: p.gstin }),
+          field('Address', { name: 'address', maxlength: 300, value: p.address }),
+          field('Phone', { name: 'phone', maxlength: 30, value: p.phone }),
+        ),
+        h('h2', {}, 'Users (multi-user)'),
+        usersCard(),
+      ],
+      h('h2', {}, 'Password badlein'),
+      apiForm(
+        { class: 'card' },
+        'Password badlein',
+        async (v) => {
+          await api('POST', 'password', v);
+          toast('Password badal gaya.');
+          render();
+        },
+        field('Purana password', { name: 'current', type: 'password', required: true, autocomplete: 'current-password' }),
+        field('Naya password', { name: 'password', type: 'password', required: true, minlength: 8, maxlength: 128, autocomplete: 'new-password' }),
+      ),
+      h('h2', {}, 'Backup'),
+      h('button', { class: 'btn', onclick: backup }, 'Poora data download karein (JSON)'),
+    ];
+  }
+
+  return {
+    viewItems,
+    viewInvoice,
+    viewSettings,
+    invoiceDocument,
+    reports,
+    /** Drop an unsaved edit when the user navigates away from it. */
+    leave([name, mode]) {
+      if (draft?.id && !(name === 'invoice' && mode === 'edit')) draft = null;
+      if (name !== 'settings') members = null;
+    },
+    reset() {
+      draft = null;
+      members = null;
+    },
+  };
+}

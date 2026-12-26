@@ -4,6 +4,7 @@
  */
 import {
   GROUPS,
+  INVOICE_KINDS,
   VOUCHER_TYPES,
   balanceSheet,
   balances,
@@ -13,6 +14,7 @@ import {
   toPaise,
   trialBalance,
 } from './books.js';
+import { businessViews } from './business.js';
 
 const root = document.getElementById('root');
 const toastBox = document.getElementById('toast');
@@ -22,6 +24,8 @@ const state = {
   signupOpen: true,
   ledgers: [],
   vouchers: [],
+  items: [],
+  profile: {},
   draft: null,
   filters: { from: '', to: '', type: '' },
 };
@@ -105,10 +109,14 @@ async function loadBooks() {
   const data = await api('GET', 'books');
   state.ledgers = data.ledgers;
   state.vouchers = data.vouchers;
+  state.items = data.items;
+  state.profile = data.profile;
+  document.body.dataset.role = state.user.role;
 }
 
 function signedOut() {
-  Object.assign(state, { user: null, ledgers: [], vouchers: [], draft: null });
+  Object.assign(state, { user: null, ledgers: [], vouchers: [], items: [], profile: {}, draft: null });
+  biz.reset();
   state.filters = { from: '', to: '', type: '' };
 }
 
@@ -274,7 +282,7 @@ function viewHome() {
     state.ledgers
       .filter((l) => l.group === group)
       .reduce((t, l) => t + (from ? period.get(l.id).debit - period.get(l.id).credit : period.get(l.id).closing), 0);
-  const { netProfit } = profitAndLoss(state.ledgers, state.vouchers, { from });
+  const { netProfit } = profitAndLoss(state.ledgers, state.vouchers, { from }, state.items);
 
   const stat = (label, value) => h('div', { class: 'card stat' }, h('span', { class: 'muted' }, label), h('strong', {}, value));
 
@@ -289,10 +297,16 @@ function viewHome() {
       stat('Lene hain (Debtors)', formatDrCr(groupTotal('Sundry Debtors'))),
       stat('Dene hain (Creditors)', formatDrCr(groupTotal('Sundry Creditors'))),
     ),
-    h('h2', {}, 'Nayi entry'),
+    h('h2', { class: 'write' }, 'Naya invoice (item + GST)'),
     h(
       'div',
-      { class: 'quick' },
+      { class: 'quick write' },
+      Object.entries(INVOICE_KINDS).map(([kind, k]) => h('a', { class: 'btn', href: `#invoice/new/${kind}` }, k.label)),
+    ),
+    h('h2', { class: 'write' }, 'Nayi entry'),
+    h(
+      'div',
+      { class: 'quick write' },
       VOUCHER_TYPES.map((type) => h('button', { class: 'btn', onclick: () => newVoucher(type) }, type)),
     ),
     h('h2', {}, 'Haal ke vouchers'),
@@ -309,6 +323,8 @@ const HINTS = {
   Journal: 'Adjustment entry (bina cash / bank)',
   Sales: 'Dr = Customer ya Cash · Cr = Sales',
   Purchase: 'Dr = Purchase · Cr = Supplier ya Cash',
+  'Credit Note': 'Sales return: Dr = Sales · Cr = Customer',
+  'Debit Note': 'Purchase return: Dr = Supplier · Cr = Purchase',
 };
 
 const SHORTCUTS = { F4: 'Contra', F5: 'Payment', F6: 'Receipt', F7: 'Journal', F8: 'Sales', F9: 'Purchase' };
@@ -323,6 +339,8 @@ function freshDraft(type, date = today()) {
     Journal: ['', ''],
     Sales: [cash, first('Sales Accounts')],
     Purchase: [first('Purchase Accounts'), cash],
+    'Credit Note': [first('Sales Accounts'), ''],
+    'Debit Note': ['', first('Purchase Accounts')],
   }[type];
   return {
     id: null,
@@ -363,6 +381,7 @@ function viewVoucher(id) {
   if (id) {
     const voucher = state.vouchers.find((v) => v.id === id);
     if (!voucher) return [h('p', {}, 'Voucher nahi mila.')];
+    if (voucher.invoice) return biz.invoiceDocument(voucher);
     if (state.draft?.id !== id) state.draft = draftFrom(voucher);
   } else if (!state.draft || state.draft.id) {
     state.draft = freshDraft('Payment');
@@ -439,7 +458,7 @@ function viewVoucher(id) {
     );
   };
 
-  const save = h('button', { class: 'btn primary', type: 'submit' }, draft.id ? 'Badlav save karein' : 'Save voucher');
+  const save = h('button', { class: 'btn primary write', type: 'submit' }, draft.id ? 'Badlav save karein' : 'Save voucher');
 
   const form = h(
     'form',
@@ -515,7 +534,7 @@ function viewVoucher(id) {
   );
   updateTotals();
 
-  const tabs = Object.entries(SHORTCUTS).map(([key, type]) =>
+  const tabs = VOUCHER_TYPES.map((type) =>
     h(
       'button',
       {
@@ -524,7 +543,7 @@ function viewVoucher(id) {
         onclick: () => switchType(type),
       },
       type,
-      h('kbd', {}, key),
+      h('kbd', {}, Object.keys(SHORTCUTS).find((key) => SHORTCUTS[key] === type) ?? ''),
     ),
   );
 
@@ -548,7 +567,7 @@ function deleteVoucherButton(voucher) {
     'button',
     {
       type: 'button',
-      class: 'btn danger',
+      class: 'btn danger owner-only',
       onclick: () => {
         if (!confirm(`${voucher.type} #${voucher.number} delete karein?`)) return;
         run(button, async () => {
@@ -629,6 +648,8 @@ function ledgerDialog(ledger) {
           name: data.get('name'),
           group: data.get('group'),
           opening: data.get('side') === 'Cr' ? -amount || 0 : amount,
+          gstin: data.get('gstin'),
+          address: data.get('address'),
         };
         save.disabled = true;
         try {
@@ -662,6 +683,8 @@ function ledgerDialog(ledger) {
         h('select', { name: 'side', value: opening < 0 ? 'Cr' : 'Dr' }, h('option', { value: 'Dr' }, 'Dr'), h('option', { value: 'Cr' }, 'Cr')),
       ),
     ),
+    field('GSTIN (party ho to)', { name: 'gstin', maxlength: 15, value: ledger?.gstin ?? '' }),
+    field('Address', { name: 'address', maxlength: 300, value: ledger?.address ?? '' }),
     error,
     h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Cancel')),
   );
@@ -677,7 +700,7 @@ function viewLedgers() {
     const remove = h(
       'button',
       {
-        class: 'btn small danger',
+        class: 'btn small danger owner-only',
         onclick: () => {
           if (!confirm(`Ledger "${ledger.name}" delete karein?`)) return;
           run(remove, async () => {
@@ -694,11 +717,11 @@ function viewLedgers() {
       h('a', { href: `#ledger/${ledger.id}` }, ledger.name),
       ledger.group,
       formatDrCr(bal.get(ledger.id).closing),
-      h('div', { class: 'row end' }, h('button', { class: 'btn small', onclick: () => ledgerDialog(ledger) }, 'Edit'), remove),
+      h('div', { class: 'row end' }, h('button', { class: 'btn small write', onclick: () => ledgerDialog(ledger) }, 'Edit'), remove),
     ];
   });
   return [
-    h('div', { class: 'row between' }, h('h2', {}, 'Ledgers'), h('button', { class: 'btn primary', onclick: () => ledgerDialog() }, '+ Naya ledger')),
+    h('div', { class: 'row between' }, h('h2', {}, 'Ledgers'), h('button', { class: 'btn primary write', onclick: () => ledgerDialog() }, '+ Naya ledger')),
     table([col('Naam'), col('Group'), num('Balance'), num('')], rows),
   ];
 }
@@ -739,7 +762,14 @@ function viewStatement(id) {
 
 /* ── reports ─────────────────────────────────────────────── */
 
-const REPORTS = { trial: 'Trial Balance', pl: 'Profit & Loss', bs: 'Balance Sheet' };
+const REPORTS = {
+  trial: 'Trial Balance',
+  pl: 'Profit & Loss',
+  bs: 'Balance Sheet',
+  stock: 'Stock Summary',
+  gst: 'GST',
+  outstanding: 'Outstanding',
+};
 
 function sideTable(title, rows, totalLabel, total) {
   return h(
@@ -760,7 +790,7 @@ function viewReports(kind = 'trial') {
   let body;
 
   if (kind === 'pl') {
-    const pl = profitAndLoss(state.ledgers, state.vouchers, { from, to });
+    const pl = profitAndLoss(state.ledgers, state.vouchers, { from, to }, state.items);
     body = [
       h(
         'div',
@@ -770,10 +800,9 @@ function viewReports(kind = 'trial') {
       ),
       h('p', { class: 'result' }, `Gross ${pl.grossProfit < 0 ? 'Loss' : 'Profit'}: ${rupees(Math.abs(pl.grossProfit))}`),
       h('p', { class: 'result' }, `Net ${pl.netProfit < 0 ? 'Loss' : 'Profit'}: ${rupees(Math.abs(pl.netProfit))}`),
-      h('p', { class: 'muted small' }, 'Closing stock is report me shaamil nahi hai.'),
     ];
   } else if (kind === 'bs') {
-    const bs = balanceSheet(state.ledgers, state.vouchers, to);
+    const bs = balanceSheet(state.ledgers, state.vouchers, to, state.items);
     body = [
       h(
         'div',
@@ -782,8 +811,10 @@ function viewReports(kind = 'trial') {
         sideTable('Assets', bs.assets, 'Total', bs.totalAssets),
       ),
     ];
+  } else if (Object.hasOwn(biz.reports, kind)) {
+    body = biz.reports[kind]({ from, to });
   } else {
-    const tb = trialBalance(state.ledgers, state.vouchers, to);
+    const tb = trialBalance(state.ledgers, state.vouchers, to, state.items);
     body = [
       table(
         [col('Ledger'), col('Group'), num('Debit'), num('Credit')],
@@ -802,7 +833,7 @@ function viewReports(kind = 'trial') {
       Object.entries(REPORTS).map(([key, label]) => h('a', { class: `tab${key === kind ? ' active' : ''}`, href: `#reports/${key}` }, label)),
     ),
     h('h2', {}, REPORTS[kind] ?? REPORTS.trial),
-    h('div', { class: 'filters' }, kind === 'pl' && dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), printButton()),
+    h('div', { class: 'filters' }, ['pl', 'stock', 'gst'].includes(kind) && dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), printButton()),
     body,
   ];
 }
@@ -811,11 +842,16 @@ function viewReports(kind = 'trial') {
 
 const NAV = [
   ['home', 'Home'],
+  ['invoice', 'Invoice'],
   ['voucher', 'Voucher'],
   ['daybook', 'Day Book'],
   ['ledgers', 'Ledgers'],
+  ['items', 'Items'],
   ['reports', 'Reports'],
+  ['settings', 'Settings'],
 ];
+
+const biz = businessViews({ state, h, field, table, col, num, rupees, showDate, today, toast, api, run, loadBooks, render, ledgerDialog });
 
 const VIEWS = {
   home: viewHome,
@@ -824,13 +860,16 @@ const VIEWS = {
   ledgers: viewLedgers,
   ledger: viewStatement,
   reports: viewReports,
+  invoice: biz.viewInvoice,
+  items: biz.viewItems,
+  settings: biz.viewSettings,
 };
 
 const route = () => location.hash.slice(1).split('/');
 
 function render() {
   if (!state.user) return;
-  const [name, param] = route();
+  const [name, param, extra] = route();
   const view = Object.hasOwn(VIEWS, name) ? name : 'home';
   const current = view === 'ledger' ? 'ledgers' : view;
 
@@ -857,11 +896,12 @@ function render() {
       logout,
     ),
     h('nav', { class: 'nav' }, NAV.map(([key, label]) => h('a', { href: `#${key}`, class: current === key ? 'active' : null }, label))),
-    h('main', { class: 'page' }, VIEWS[view](param)),
+    h('main', { class: 'page' }, VIEWS[view](param, extra)),
   );
 }
 
 window.addEventListener('hashchange', () => {
+  biz.leave(route());
   // Leaving an edit screen throws away unsaved changes to that old voucher.
   if (state.draft?.id && route()[1] !== state.draft.id) state.draft = null;
   render();
@@ -871,7 +911,7 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('keydown', (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   const type = SHORTCUTS[event.key];
-  if (!type || !state.user || document.querySelector('dialog[open]')) return;
+  if (!type || !state.user || state.user.role === 'viewer' || document.querySelector('dialog[open]')) return;
   event.preventDefault();
   if (route()[0] === 'voucher' && state.draft && !state.draft.id) switchType(type);
   else newVoucher(type);

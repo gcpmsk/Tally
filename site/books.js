@@ -26,7 +26,132 @@ export const GROUPS = {
   'Indirect Expenses': { nature: 'expense', direct: false },
 };
 
-export const VOUCHER_TYPES = ['Payment', 'Receipt', 'Contra', 'Journal', 'Sales', 'Purchase'];
+export const VOUCHER_TYPES = ['Payment', 'Receipt', 'Contra', 'Journal', 'Sales', 'Purchase', 'Credit Note', 'Debit Note'];
+
+/** Item invoices. `stock` is the direction goods move; `partyDr` the party's side. */
+export const INVOICE_KINDS = {
+  sales: { type: 'Sales', label: 'Sales Invoice', group: 'Sales Accounts', ledger: 'Sales', tax: 'Output', partyDr: true, stock: -1 },
+  purchase: { type: 'Purchase', label: 'Purchase Bill', group: 'Purchase Accounts', ledger: 'Purchase', tax: 'Input', partyDr: false, stock: 1 },
+  credit_note: { type: 'Credit Note', label: 'Credit Note (Sales return)', group: 'Sales Accounts', ledger: 'Sales', tax: 'Output', partyDr: false, stock: 1 },
+  debit_note: { type: 'Debit Note', label: 'Debit Note (Purchase return)', group: 'Purchase Accounts', ledger: 'Purchase', tax: 'Input', partyDr: true, stock: -1 },
+};
+
+export const GSTIN_PATTERN = /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/;
+
+/** GST totals for invoice lines. qty may have 3 decimals; rate is in paise. */
+export function computeInvoice(lines, interstate = false) {
+  const out = lines.map((l) => {
+    const taxable = Math.round(Math.round(l.qty * l.rate) * (1 - (l.disc || 0) / 100));
+    const half = interstate ? 0 : Math.round((taxable * l.gst) / 200);
+    const igst = interstate ? Math.round((taxable * l.gst) / 100) : 0;
+    return { ...l, taxable, cgst: half, sgst: half, igst };
+  });
+  const add = (key) => out.reduce((t, l) => t + l[key], 0);
+  const [taxable, cgst, sgst, igst] = ['taxable', 'cgst', 'sgst', 'igst'].map(add);
+  const exact = taxable + cgst + sgst + igst;
+  const total = Math.round(exact / 100) * 100; // invoices are rounded to the rupee
+  return { lines: out, taxable, cgst, sgst, igst, roundOff: total - exact, total };
+}
+
+/** Quantities and value per item, at weighted average cost. */
+export function stockSummary(items, vouchers, { from = '', to = '' } = {}) {
+  return items.map((item) => {
+    let costQty = item.openingQty;
+    let costValue = Math.round(item.openingQty * item.openingRate);
+    let openingQty = item.openingQty;
+    let beforeQty = costQty;
+    let beforeValue = costValue;
+    let inQty = 0;
+    let outQty = 0;
+    for (const v of vouchers) {
+      if (!v.invoice || (to && v.date > to)) continue;
+      const kind = INVOICE_KINDS[v.invoice.kind];
+      const before = from && v.date < from;
+      for (const l of v.invoice.lines) {
+        if (l.itemId !== item.id) continue;
+        if (before) openingQty += kind.stock * l.qty;
+        else if (kind.stock > 0) inQty += l.qty;
+        else outQty += l.qty;
+        // Only purchases and purchase returns change the average cost.
+        if (kind.group === 'Purchase Accounts') {
+          costQty += kind.stock * l.qty;
+          costValue += kind.stock * l.taxable;
+          if (before) {
+            beforeQty += kind.stock * l.qty;
+            beforeValue += kind.stock * l.taxable;
+          }
+        }
+      }
+    }
+    const value = (qty, q, total) => (qty > 0 && q > 0 ? Math.round((qty * total) / q) : 0);
+    const round = (n) => Math.round(n * 1000) / 1000;
+    const closingQty = round(openingQty + inQty - outQty);
+    return {
+      item,
+      openingQty: round(openingQty),
+      openingValue: from ? value(openingQty, beforeQty, beforeValue) : Math.round(item.openingQty * item.openingRate),
+      inQty: round(inQty),
+      outQty: round(outQty),
+      closingQty,
+      closingValue: value(closingQty, costQty, costValue),
+    };
+  });
+}
+
+/** GST from item invoices; returns reduce the figures they reverse. */
+export function gstSummary(vouchers, { from = '', to = '' } = {}) {
+  const zero = () => ({ taxable: 0, cgst: 0, sgst: 0, igst: 0, total: 0 });
+  const result = { outward: zero(), inward: zero(), rows: [], hsn: [] };
+  const hsn = new Map();
+  for (const v of vouchers) {
+    if (!v.invoice || (from && v.date < from) || (to && v.date > to)) continue;
+    const inv = v.invoice;
+    const kind = INVOICE_KINDS[inv.kind];
+    const outward = kind.tax === 'Output';
+    const sign = inv.kind === 'credit_note' || inv.kind === 'debit_note' ? -1 : 1;
+    const target = outward ? result.outward : result.inward;
+    for (const key of Object.keys(target)) target[key] += sign * inv[key];
+    result.rows.push({ voucher: v, sign, outward });
+    if (!outward) continue;
+    for (const l of inv.lines) {
+      const key = `${l.hsn}|${l.gst}`;
+      const row = hsn.get(key) ?? { hsn: l.hsn, gst: l.gst, qty: 0, taxable: 0, tax: 0 };
+      row.qty += sign * l.qty;
+      row.taxable += sign * l.taxable;
+      row.tax += sign * (l.cgst + l.sgst + l.igst);
+      hsn.set(key, row);
+    }
+  }
+  result.hsn = [...hsn.values()];
+  const tax = (t) => t.cgst + t.sgst + t.igst;
+  result.netPayable = tax(result.outward) - tax(result.inward);
+  return result;
+}
+
+/** Party balances aged first-in-first-out, in 0-30 / 31-60 / 61-90 / 90+ days. */
+export function outstanding(ledgers, vouchers, group, asOf) {
+  const sign = group === 'Sundry Debtors' ? 1 : -1;
+  const bal = balances(ledgers, vouchers, { to: asOf });
+  const newestFirst = vouchers.filter((v) => v.date <= asOf).sort((a, b) => b.date.localeCompare(a.date));
+  return ledgers
+    .filter((l) => l.group === group && bal.get(l.id).closing !== 0)
+    .map((l) => {
+      const total = sign * bal.get(l.id).closing;
+      const buckets = [0, 0, 0, 0];
+      let left = Math.max(total, 0);
+      for (const v of newestFirst) {
+        for (const e of v.entries) {
+          if (!left || e.ledgerId !== l.id || sign * e.amount <= 0) continue;
+          const part = Math.min(left, sign * e.amount);
+          const days = Math.round((Date.parse(asOf) - Date.parse(v.date)) / 86_400_000);
+          buckets[days <= 30 ? 0 : days <= 60 ? 1 : days <= 90 ? 2 : 3] += part;
+          left -= part;
+        }
+      }
+      buckets[3] += left; // whatever remains comes from the opening balance
+      return { id: l.id, name: l.name, total, buckets };
+    });
+}
 
 export const DEFAULT_LEDGERS = [
   ['Cash', 'Cash-in-Hand'],
@@ -80,19 +205,21 @@ export function balances(ledgers, vouchers, { from = '', to = '' } = {}) {
 
 const sum = (rows, key = 'amount') => rows.reduce((total, row) => total + row[key], 0);
 
-export function trialBalance(ledgers, vouchers, to = '') {
+export function trialBalance(ledgers, vouchers, to = '', items = []) {
   const bal = balances(ledgers, vouchers, { to });
   const rows = ledgers
     .map((l) => ({ name: l.name, group: l.group, closing: bal.get(l.id).closing }))
     .filter((r) => r.closing !== 0)
     .map((r) => ({ name: r.name, group: r.group, dr: Math.max(r.closing, 0), cr: Math.max(-r.closing, 0) }));
+  const openingStock = openingStockValue(items);
+  if (openingStock) rows.push({ name: 'Opening Stock', group: 'Stock-in-Hand', dr: openingStock, cr: 0 });
   const totalDr = sum(rows, 'dr');
   const totalCr = sum(rows, 'cr');
   // Non-zero only when the opening balances themselves do not tally.
   return { rows, totalDr, totalCr, difference: totalDr - totalCr };
 }
 
-export function profitAndLoss(ledgers, vouchers, { from = '', to = '' } = {}) {
+export function profitAndLoss(ledgers, vouchers, { from = '', to = '' } = {}, items = []) {
   const bal = balances(ledgers, vouchers, { from, to });
   const pick = (nature, direct) =>
     ledgers
@@ -109,6 +236,11 @@ export function profitAndLoss(ledgers, vouchers, { from = '', to = '' } = {}) {
   const directExpense = pick('expense', true);
   const indirectIncome = pick('income', false);
   const indirectExpense = pick('expense', false);
+  const stock = stockSummary(items, vouchers, { from, to });
+  const openingStock = sum(stock, 'openingValue');
+  const closingStock = sum(stock, 'closingValue');
+  if (openingStock) directExpense.unshift({ name: 'Opening Stock', group: 'Stock-in-Hand', amount: openingStock });
+  if (closingStock) directIncome.push({ name: 'Closing Stock', group: 'Stock-in-Hand', amount: closingStock });
   const grossProfit = sum(directIncome) - sum(directExpense);
   const netProfit = grossProfit + sum(indirectIncome) - sum(indirectExpense);
   return {
@@ -123,7 +255,9 @@ export function profitAndLoss(ledgers, vouchers, { from = '', to = '' } = {}) {
   };
 }
 
-export function balanceSheet(ledgers, vouchers, to = '') {
+const openingStockValue = (items) => items.reduce((t, i) => t + Math.round(i.openingQty * i.openingRate), 0);
+
+export function balanceSheet(ledgers, vouchers, to = '', items = []) {
   const bal = balances(ledgers, vouchers, { to });
   const side = (nature, sign) =>
     ledgers
@@ -133,11 +267,13 @@ export function balanceSheet(ledgers, vouchers, to = '') {
 
   const assets = side('asset', 1);
   const liabilities = side('liability', -1);
-  const { netProfit } = profitAndLoss(ledgers, vouchers, { to });
+  const closingStock = sum(stockSummary(items, vouchers, { to }), 'closingValue');
+  if (closingStock) assets.push({ name: 'Closing Stock', group: 'Stock-in-Hand', amount: closingStock });
+  const { netProfit } = profitAndLoss(ledgers, vouchers, { to }, items);
   if (netProfit !== 0) {
     liabilities.push({ name: netProfit > 0 ? 'Net Profit' : 'Net Loss', group: 'Profit & Loss', amount: netProfit });
   }
-  const openingDiff = sum(ledgers, 'opening');
+  const openingDiff = sum(ledgers, 'opening') + openingStockValue(items);
   if (openingDiff > 0) liabilities.push({ name: 'Opening balance difference', group: '—', amount: openingDiff });
   if (openingDiff < 0) assets.push({ name: 'Opening balance difference', group: '—', amount: -openingDiff });
 

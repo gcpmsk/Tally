@@ -103,3 +103,53 @@ test('repeated wrong passwords are blocked', async () => {
   for (let i = 0; i < 9; i += 1) statuses.push((await anon('POST', 'login', { email, password: 'guess' })).status);
   assert.deepEqual(statuses, [...Array(8).fill(401), 429]);
 });
+
+test('items, GST invoices and user roles', async () => {
+  const stamp = Date.now();
+  const owner = client();
+  const password = 'correct-horse-1';
+  await owner('POST', 'signup', { company: 'Shop', email: `shop-${stamp}@example.com`, password });
+
+  const item = await owner('POST', 'items', { name: 'Pen', gst: 18, salePrice: 10_000 });
+  assert.equal(item.status, 201, JSON.stringify(item.data));
+  const party = await owner('POST', 'ledgers', { name: 'Ravi', group: 'Sundry Debtors', gstin: '27ABCDE1234F1Z5' });
+  assert.equal(party.status, 201, JSON.stringify(party.data));
+
+  const body = {
+    kind: 'sales',
+    date: '2026-12-25',
+    partyId: party.data.id,
+    lines: [{ itemId: item.data.id, qty: 2.5, rate: 9_999, disc: 0, gst: 18 }],
+  };
+  const made = await owner('POST', 'invoices', body);
+  assert.equal(made.status, 201, JSON.stringify(made.data));
+  const edited = await owner('PUT', `invoices/${made.data.id}`, { ...body, interstate: true });
+  assert.equal(edited.status, 200, JSON.stringify(edited.data));
+  let books = (await owner('GET', 'books')).data;
+  assert.equal(books.vouchers.length, 1);
+  assert.equal(books.vouchers[0].entries.reduce((t, e) => t + e.amount, 0), 0);
+  assert.ok(books.vouchers[0].invoice.igst > 0);
+  assert.equal((await owner('DELETE', `items/${item.data.id}`)).status, 409);
+  assert.equal((await owner('PUT', `vouchers/${made.data.id}`, { ...books.vouchers[0] })).status, 409);
+  assert.equal((await owner('PUT', 'profile', { company: 'Shop 2', gstin: '07ABCDE1234F1Z5' })).status, 200);
+
+  const staff = client();
+  const viewer = client();
+  const add = (role) => owner('POST', 'members', { email: `${role}-${stamp}@example.com`, password, role });
+  const staffId = (await add('staff')).data.id;
+  assert.equal((await add('viewer')).status, 201);
+  const signIn = (c, role) => c('POST', 'login', { email: `${role}-${stamp}@example.com`, password });
+  assert.equal((await signIn(staff, 'staff')).data.user.company, 'Shop 2');
+  await signIn(viewer, 'viewer');
+
+  assert.equal((await staff('POST', 'invoices', body)).status, 201);
+  assert.equal((await staff('DELETE', `vouchers/${made.data.id}`)).status, 403);
+  assert.equal((await staff('GET', 'members')).status, 403);
+  assert.equal((await viewer('GET', 'books')).data.vouchers.length, 2);
+  assert.equal((await viewer('POST', 'invoices', body)).status, 403);
+  assert.equal((await viewer('POST', 'password', { current: password, password: 'another-pass-1' })).status, 200);
+
+  assert.equal((await owner('DELETE', `members/${staffId}`)).status, 200);
+  assert.equal((await staff('GET', 'books')).status, 401);
+  assert.equal((await owner('DELETE', `vouchers/${made.data.id}`)).status, 200);
+});

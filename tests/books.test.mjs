@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { balanceSheet, balances, formatMoney, profitAndLoss, toPaise, trialBalance } from '../site/books.js';
+import {
+  balanceSheet,
+  balances,
+  computeInvoice,
+  formatMoney,
+  gstSummary,
+  profitAndLoss,
+  stockSummary,
+  toPaise,
+  trialBalance,
+} from '../site/books.js';
 
 const ledger = (id, group, opening = 0) => ({ id, name: id, group, opening });
 const voucher = (date, dr, cr, amount) => ({
@@ -61,4 +71,28 @@ test('balance sheet balances, including a wrong opening balance', () => {
   const off = balanceSheet([...ledgers, ledger('Bank', 'Bank Accounts', 5_000)], vouchers);
   assert.equal(off.totalAssets, off.totalLiabilities);
   assert.ok(off.liabilities.some((r) => r.name === 'Opening balance difference'));
+});
+
+test('invoice totals, stock value and balance sheet stay consistent', () => {
+  const inv = computeInvoice([{ itemId: 'i', qty: 3, rate: 10_000, disc: 0, gst: 18, hsn: '1' }]);
+  assert.deepEqual([inv.taxable, inv.cgst, inv.sgst, inv.igst, inv.total], [30_000, 2_700, 2_700, 0, 35_400]);
+  assert.equal(computeInvoice(inv.lines, true).igst, 5_400);
+
+  const items = [{ id: 'i', openingQty: 10, openingRate: 5_000 }];
+  const all = [ledger('Cash', 'Cash-in-Hand'), ledger('Sales', 'Sales Accounts'), ledger('Tax', 'Duties & Taxes')];
+  const sale = {
+    date: '2026-05-01',
+    invoice: { kind: 'sales', ...inv },
+    entries: [
+      { ledgerId: 'Cash', amount: 35_400 },
+      { ledgerId: 'Sales', amount: -30_000 },
+      { ledgerId: 'Tax', amount: -5_400 },
+    ],
+  };
+  const [stock] = stockSummary(items, [sale]);
+  assert.deepEqual([stock.closingQty, stock.closingValue], [7, 35_000]);
+  assert.equal(profitAndLoss(all, [sale], {}, items).netProfit, 15_000);
+  const sheet = balanceSheet(all, [sale], '', items);
+  assert.equal(sheet.totalAssets, sheet.totalLiabilities);
+  assert.equal(gstSummary([sale]).netPayable, 5_400);
 });

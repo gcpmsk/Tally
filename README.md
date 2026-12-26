@@ -11,11 +11,19 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 ## Kya hai
 
 - Email + password se account aur login; har account ka data alag
-- Vouchers: Payment, Receipt, Contra, Journal, Sales, Purchase (F4–F9), edit aur delete
-- Ledgers (group + opening balance) aur ledger statement
-- Day Book, Trial Balance, Profit & Loss, Balance Sheet, Print / PDF
+- Vouchers: Payment, Receipt, Contra, Journal, Sales, Purchase (F4–F9), Credit Note, Debit Note
+- Item invoice (sales, purchase, returns) with CGST/SGST/IGST, discount, round off, Print / PDF
+- Items / stock (weighted average cost), kam stock alert
+- Ledgers (group, opening balance, GSTIN, address) aur ledger statement
+- Day Book, Trial Balance, P&L, Balance Sheet, Stock Summary, GST summary + HSN, Outstanding ageing
+- Multi-user: Owner, Staff (entry, delete nahi), Viewer (sirf dekhna) — Settings se
+- Excel (CSV) export, JSON backup, password badalna
 
-**Abhi nahi hai:** GST / invoice, stock (inventory), Tally data import, password reset.
+Stock aur GST report sirf item invoice se bante hain. Stock minus me ja sakta hai (rok nahi hai).
+
+**Abhi nahi hai:** e-invoice, e-way bill, GST portal filing, payroll, TDS/TCS, bank reconciliation,
+orders / delivery notes, godown / batch, manufacturing, cost centres, multi-currency,
+ek login me kai companies, Tally data import, backup restore, password reset.
 
 ## Pehli baar setup (ek hi baar)
 
@@ -37,6 +45,7 @@ Poora guide: [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md).
 
 ```
 site/index.html, app.js, app.css   web app (login, vouchers, reports)
+site/business.js                   items, invoice, GST/stock reports, settings
 site/books.js                      accounting rules (browser + API dono)
 functions/api/[[path]].js          API: login, session, ledgers, vouchers
 site/pc.html, pc.js, styles.css    TallyPrime PC installer page (/pc)

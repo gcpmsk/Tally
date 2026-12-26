@@ -2,6 +2,7 @@
 import { GROUPS, NON_BOOK_TYPES, balances, calculate, formatDrCr, toPaise, amountInWords } from './books.js';
 import { fromTallyXml, toTallyXml } from './tally-xml.js';
 import { freshIds, upload } from './importer.js';
+import { splitBooks } from './split.js';
 
 export function toolViews(ui) {
   const { state, h, field, table, col, num, rupees, showDate, today, toast, api, run, loadBooks, render, download, switchCompany } = ui;
@@ -48,6 +49,37 @@ export function toolViews(ui) {
     table([col('Company'), num('')], state.companies.map((c) => [c.name, c.id === state.companyId ? h('strong', {}, 'Khuli hai') : h('button', { class: 'btn small', onclick: () => switchCompany(c.id) }, 'Select')])),
     state.user.role === 'owner' && h('button', { class: 'btn primary', onclick: () => { const name = prompt('Nayi company ka naam'); if (name) run(null, async () => { const { id } = await api('POST', 'companies', { company: name }); switchCompany(id); }); } }, '+ Create Company'),
   ];
+
+  /* ── split company ── */
+  function split() {
+    if (state.user.role !== 'owner') return h('p', {}, 'Sirf Owner split kar sakta hai.');
+    const date = h('input', { type: 'date' });
+    const button = h('button', {
+      class: 'btn primary',
+      onclick: () => run(button, async () => {
+        const from = date.value;
+        if (!from) throw new Error('Tarikh chunein.');
+        const data = freshIds(splitBooks({ profile: state.profile, ledgers: state.ledgers, items: state.items, masters: state.masters, vouchers: state.allVouchers }, from));
+        const name = `${state.company} (${from} se)`.slice(0, 80);
+        const { id } = await api('POST', 'companies', { company: name });
+        const previous = state.companyId;
+        localStorage.setItem('company', id);
+        try {
+          await upload(api, data, (text) => toast(text));
+        } catch (err) {
+          localStorage.setItem('company', previous);
+          throw err;
+        }
+        switchCompany(id);
+        toast('Nayi company ban gayi. Purani waisi hi hai.');
+      }),
+    }, 'Split karein');
+    return [
+      h('p', { class: 'muted' }, 'Is tarikh se nayi company banegi: pichhle balance aur stock opening ban jayenge, aage ke voucher copy honge. Purani company nahi badalti. Purane pending orders nayi company me nahi aate.'),
+      h('label', { class: 'field' }, h('span', {}, 'Split ki tarikh (is din se)'), date),
+      button,
+    ];
+  }
 
   /* ── bank reconciliation ── */
   function banking() {
@@ -213,6 +245,24 @@ export function toolViews(ui) {
       if (failed.length) download('import-errors.txt', failed.join('\n'), 'text/plain');
       render();
     };
+    /** Budgets: name,ledger,from,to,amount (dates YYYY-MM-DD or DD-MM-YYYY) */
+    const importBudgets = async (file) => {
+      const [, ...rows] = parseCsv(await readText(file));
+      const iso = (d = '') => (/^\d{4}-/.test(d) ? d : d.split(/[-/]/).reverse().join('-'));
+      const failed = [];
+      for (const [name, ledgerName, from, to, value] of rows) {
+        try {
+          const found = state.ledgers.find((l) => l.name.toLowerCase() === String(ledgerName).trim().toLowerCase());
+          const paise = toPaise(value || '0');
+          if (!found || paise === null) throw new Error('ledger ya amount galat');
+          await api('POST', 'masters', { kind: 'budget', name, data: { ledgerId: found.id, from: iso(from), to: iso(to), amount: paise } });
+        } catch (err) { failed.push(`${name}: ${err.message}`); }
+      }
+      await loadBooks();
+      toast(`${rows.length - failed.length} budget import hue, ${failed.length} fail.`, failed.length ? 'bad' : 'ok');
+      if (failed.length) download('budget-errors.txt', failed.join('\n'), 'text/plain');
+      render();
+    };
     return [
       h('h3', {}, 'Export'),
       h('div', { class: 'row' },
@@ -233,6 +283,7 @@ export function toolViews(ui) {
       state.user.role !== 'viewer' && [
         h('h3', {}, 'Excel (CSV) import'),
         fileInput('Ledgers: name, group, opening (Cr me minus), gstin', '.csv', importCsv('ledgers')),
+        fileInput('Budgets: budget name, ledger, se (date), tak (date), amount', '.csv', importBudgets),
         fileInput('Items: name, unit, hsn, gst%, sale rate, purchase rate, opening qty, opening rate', '.csv', importCsv('items')),
       ],
     ];
@@ -255,7 +306,7 @@ export function toolViews(ui) {
     ['company', 'Company Select / Create', companies], ['banking', 'Bank Reconciliation', banking], ['cheques', 'Cheque Printing', cheques],
     ['einvoice', 'e-Invoice', () => gstPortal(eInvoice, 'einvoice', [['irn', 'IRN'], ['ackNo', 'Ack no.']])],
     ['eway', 'e-Way Bill', () => gstPortal(eWay, 'ewaybill', [['vehicle', 'Vehicle no.'], ['distance', 'Distance km'], ['ewayNo', 'e-Way bill no.']])],
-    ['gstr1', 'GSTR-1 File', gstr1], ['data', 'Import / Export / Backup', data], ['audit', 'Edit Log (Audit Trail)', audit], ['calculator', 'Calculator', calculator],
+    ['gstr1', 'GSTR-1 File', gstr1], ['data', 'Import / Export / Backup', data], ['audit', 'Edit Log (Audit Trail)', audit], ['split', 'Split Company', split], ['calculator', 'Calculator', calculator],
   ];
 
   return {

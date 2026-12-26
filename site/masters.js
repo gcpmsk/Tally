@@ -76,6 +76,9 @@ export function masterViews(ui) {
       ['pt', 'Professional tax', 'money'], ['pf', 'PF lagega (12%)', 'check'], ['esi', 'ESI lagega', 'check'], ['joined', 'Joining date', 'date'], ['pan', 'PAN'], ['uan', 'UAN'], ['bank', 'Bank A/c']]],
   };
 
+  MASTERS.payhead = ['Pay Heads (Salary Structure)', () => [['name', 'Pay head naam'], ['type', 'Type', 'select', [['earning', 'Earning'], ['deduction', 'Deduction']]],
+    ['calc', 'Hisaab', 'select', [['flat', 'Fixed ₹ mahina'], ['percent', '% of Basic']]], ['value', '₹ ya %', 'number'], ['employee', 'Employee (khali = sab)', 'select', names('employee')]]];
+
   const save = (kind, master, name, data) =>
     api(master ? 'PUT' : 'POST', master ? `masters/${master.id}` : 'masters', { kind, name, data });
 
@@ -213,11 +216,14 @@ export function masterViews(ui) {
     pay ??= { month: today().slice(0, 7), days: {} };
     const staff = of('employee');
     const days = new Date(Number(pay.month.slice(0, 4)), Number(pay.month.slice(5)), 0).getDate();
+    // Attendance is kept by employee name, so it survives backup and restore.
+    const attendance = of('attendance').find((m) => m.name === pay.month);
     const rows = staff.map((e) => {
-      const slip = payslip(e.data, pay.days[e.id] ?? days, days);
-      const yearly = ((e.data.basic || 0) + (e.data.hra || 0) + (e.data.other || 0)) * 12;
+      pay.days[e.id] ??= attendance?.data.days?.[e.name] ?? days;
+      const slip = payslip(e.data, pay.days[e.id], days, of('payhead').filter((p) => !p.data.employee || p.data.employee === e.name).map((p) => ({ name: p.name, ...p.data })));
+      const yearly = (slip.gross && pay.days[e.id] ? (slip.gross * days) / pay.days[e.id] : 0) * 12;
       const tds = pay.tds && slip.gross ? Math.min(Math.round(salaryTax(yearly).tax / 1200) * 100, slip.net) : 0;
-      return { name: e.name, days, present: pay.days[e.id] ?? days, ...slip, tds, net: slip.net - tds };
+      return { name: e.name, days, present: pay.days[e.id], ...slip, tds, net: slip.net - tds };
     });
     const sum = (key) => rows.reduce((t, r) => t + r[key], 0);
     const button = h('button', {
@@ -232,6 +238,7 @@ export function masterViews(ui) {
           ['PF Payable', 'Current Liabilities', -sum('pf') - sum('employerPf')],
           ['ESI Payable', 'Current Liabilities', -sum('esi') - sum('employerEsi')],
           ['Professional Tax Payable', 'Duties & Taxes', -sum('pt')],
+          ['Salary Deductions Payable', 'Current Liabilities', -sum('ded')],
           ['TDS on Salary Payable', 'Duties & Taxes', -sum('tds')],
         ].filter((l) => l[2]);
         const entries = [];
@@ -248,12 +255,18 @@ export function masterViews(ui) {
       h('h2', {}, 'Payroll Voucher'),
       h('div', { class: 'row' }, field('Mahina', { type: 'month', value: pay.month, onchange: (e) => { pay = { month: e.target.value || today().slice(0, 7), days: {} }; render(); } }),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!pay.tds, onchange: (e) => { pay.tds = e.target.checked; render(); } }), 'Salary TDS kaatein (andaza, new regime)'),
-        h('a', { class: 'btn', href: '#masters/employee' }, 'Employees'), h('a', { class: 'btn', href: '#more/payslips' }, 'Pay Slips')),
-      table([col('Employee'), num('Din'), num('Gross'), num('PF'), num('ESI'), num('PT'), num('TDS'), num('Net'), num('Employer PF+ESI')], staff.map((e, i) => {
+        h('a', { class: 'btn', href: '#masters/employee' }, 'Employees'), h('a', { class: 'btn', href: '#masters/payhead' }, 'Pay Heads'),
+        h('button', { class: 'btn write', onclick: () => run(null, async () => {
+          await save('attendance', attendance, pay.month, { days: Object.fromEntries(staff.map((e) => [e.name, pay.days[e.id]])) });
+          await loadBooks();
+          toast('Attendance save ho gayi.');
+          render();
+        }) }, 'Attendance save'), h('a', { class: 'btn', href: '#more/payslips' }, 'Pay Slips')),
+      table([col('Employee'), num('Din'), num('Gross'), num('PF'), num('ESI'), num('PT'), num('Deduct'), num('TDS'), num('Net'), num('Employer PF+ESI')], staff.map((e, i) => {
         const r = rows[i];
         return [e.name, h('input', { class: 'tiny', inputmode: 'decimal', value: pay.days[e.id] ?? days, onchange: (ev) => { pay.days[e.id] = Math.min(days, Math.max(0, Number(ev.target.value) || 0)); render(); } }),
-          rupees(r.gross), rupees(r.pf), rupees(r.esi), rupees(r.pt), rupees(r.tds), rupees(r.net), rupees(r.employerPf + r.employerEsi)];
-      }), { foot: [['Total', '', ...['gross', 'pf', 'esi', 'pt', 'tds', 'net'].map((k) => rupees(sum(k))), rupees(sum('employerPf') + sum('employerEsi'))]] }),
+          rupees(r.gross), rupees(r.pf), rupees(r.esi), rupees(r.pt), rupees(r.ded), rupees(r.tds), rupees(r.net), rupees(r.employerPf + r.employerEsi)];
+      }), { foot: [['Total', '', ...['gross', 'pf', 'esi', 'pt', 'ded', 'tds', 'net'].map((k) => rupees(sum(k))), rupees(sum('employerPf') + sum('employerEsi'))]] }),
       button,
     ];
   }

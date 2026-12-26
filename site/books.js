@@ -344,10 +344,19 @@ export function balanceSheet(ledgers, vouchers, to = '', items = []) {
 }
 
 /** One month's pay. PF on basic up to ₹15,000; ESI when gross is up to ₹21,000. */
-export function payslip(e, present, days) {
+export function payslip(e, present, days, payHeads = []) {
   const part = (amount) => Math.round(((amount || 0) * present) / days);
   const [basic, hra, other] = [part(e.basic), part(e.hra), part(e.other)];
-  const gross = basic + hra + other;
+  // Pay heads: earnings follow attendance; a flat deduction does not.
+  const heads = payHeads.map((p) => ({
+    name: p.name,
+    type: p.type,
+    amount: p.calc === 'percent' ? Math.round((basic * p.value) / 100) : p.type === 'deduction' ? (present ? Math.round(p.value * 100) : 0) : part(p.value * 100),
+  }));
+  const headTotal = (type) => heads.filter((p) => p.type === type).reduce((t, p) => t + p.amount, 0);
+  const extra = headTotal('earning');
+  const ded = headTotal('deduction');
+  const gross = basic + hra + other + extra;
   const rupee = (n) => Math.round(n / 100) * 100;
   const pfWage = Math.min(basic, 1_500_000);
   const covered = e.esi && (e.basic || 0) + (e.hra || 0) + (e.other || 0) <= 2_100_000;
@@ -355,8 +364,8 @@ export function payslip(e, present, days) {
   const esi = covered ? Math.ceil((gross * 0.0075) / 100) * 100 : 0;
   const pt = gross ? e.pt || 0 : 0;
   return {
-    basic, hra, other, gross, pf, esi, pt,
-    net: gross - pf - esi - pt,
+    basic, hra, other, gross, pf, esi, pt, extra, ded, heads,
+    net: gross - pf - esi - pt - ded,
     employerPf: pf,
     employerEsi: covered ? Math.ceil((gross * 0.0325) / 100) * 100 : 0,
   };

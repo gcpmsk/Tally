@@ -354,10 +354,19 @@ export function fromTallyXml(sources, newId = () => crypto.randomUUID()) {
     });
     const taxable = lines.reduce((t, l) => t + l.taxable, 0);
     const tax = { cgst: 0, sgst: 0, igst: 0 };
+    const posted = {};
+    const charges = [];
+    let goods = null;
     for (const e of v.entries) {
       const head = taxHead.get(e.ledgerId) || (/gst|tax/i.test(byId.get(e.ledgerId).name) ? headOf(byId.get(e.ledgerId).name) : '');
-      if (head) tax[head] += -side * e.amount;
+      if (head) {
+        tax[head] += -side * e.amount;
+        posted[head] ??= e.ledgerId;
+      } else if (e.ledgerId === partyLedger.id) continue;
+      else if (byId.get(e.ledgerId).group !== kind.group) charges.push({ ...e });
+      else if (!goods || Math.abs(e.amount) > Math.abs(goods.amount)) goods = e;
     }
+    if (goods) posted.goods = goods.ledgerId;
     for (const head of Object.keys(tax)) {
       const weights = lines.map((l) => l.taxable * (l.gst || 0));
       const use = weights.some(Boolean) ? weights : lines.map((l) => l.taxable);
@@ -368,10 +377,12 @@ export function fromTallyXml(sources, newId = () => crypto.randomUUID()) {
         left -= l[head];
       });
     }
+    // A bill that charged no tax must not gain it when altered.
+    if (!tax.cgst && !tax.sgst && !tax.igst) for (const l of lines) l.gst = 0;
     for (const l of lines) if (!l.gst && l.taxable) l.gst = Math.min(100, Math.round(((l.cgst + l.sgst + l.igst) * 100) / l.taxable));
     const allTracked = lines.every((l) => l.tracked);
     v.invoice = {
-      kind: kindKey, imported: true, party: { id: partyLedger.id, name: partyLedger.name, gstin: partyLedger.gstin, address: partyLedger.address },
+      kind: kindKey, imported: true, ledgers: posted, charges, party: { id: partyLedger.id, name: partyLedger.name, gstin: partyLedger.gstin, address: partyLedger.address },
       ref: (v.meta.reference || v.meta.voucherNo || '').slice(0, 40), tracking: allTracked ? lines[0].tracked : '', interstate: tax.igst !== 0, lines,
       taxable, ...tax, total, roundOff: total - taxable - tax.cgst - tax.sgst - tax.igst,
     };
@@ -391,15 +402,71 @@ export function fromTallyXml(sources, newId = () => crypto.randomUUID()) {
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const amount = (p) => (-p / 100).toFixed(2);
 
-/** Ledgers, stock items and accounting vouchers, in Tally's import format. */
-export function toTallyXml({ ledgers, items, vouchers }) {
-  const names = new Map(ledgers.map((l) => [l.id, l.name]));
+const OUT_GROUPS = { Loans: 'Loans (Liability)' };
+const fixed = (p) => (p / 100).toFixed(2);
+const tag = (name, value) => (value === '' || value === undefined || value === null ? '' : `<${name}>${esc(value)}</${name}>`);
+const list = (name, body) => `<${name}.LIST>${body}</${name}.LIST>`;
+
+/** Masters, accounting vouchers, item invoices and stock / order vouchers, in Tally's import format. */
+export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
+  const ledger = new Map(ledgers.map((l) => [l.id, l]));
+  const item = new Map(items.map((i) => [i.id, i]));
+  const byId = new Map(vouchers.map((v) => [v.id, v]));
+  const of = (kind) => masters.filter((m) => m.kind === kind);
   const msg = (body) => `<TALLYMESSAGE>${body}</TALLYMESSAGE>`;
+  const master = (type, name, body) => msg(`<${type} NAME="${esc(name)}" ACTION="Create">${tag('NAME', name)}${body}</${type}>`);
+  const numberOf = (v) => v.meta?.voucherNo || String(v.number);
+  const entry = (name, e) => list(name, `${tag('LEDGERNAME', ledger.get(e.ledgerId)?.name)}<ISDEEMEDPOSITIVE>${e.amount > 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${amount(e.amount)}</AMOUNT>`);
+
+  /** One item line. `value` is signed the app's way: goods coming in are positive. */
+  const stockLine = (name, line, value, incoming, extra = '', track = '') => {
+    const unit = item.get(line.itemId)?.unit || line.unit || 'Nos';
+    const qty = `<ACTUALQTY>${line.qty} ${esc(unit)}</ACTUALQTY><BILLEDQTY>${line.qty} ${esc(unit)}</BILLEDQTY>`;
+    const batch = list('BATCHALLOCATIONS', `${tag('GODOWNNAME', line.godown || 'Main Location')}${tag('BATCHNAME', line.batch || 'Primary Batch')}${tag('TRACKINGNUMBER', track)}${tag('EXPIRYPERIOD', line.expiry?.replaceAll('-', ''))}<AMOUNT>${amount(value)}</AMOUNT>${qty}`);
+    return list(name, `${tag('STOCKITEMNAME', item.get(line.itemId)?.name || line.name)}<ISDEEMEDPOSITIVE>${incoming ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><RATE>${fixed(line.rate)}/${esc(unit)}</RATE>${line.disc ? `<DISCOUNT>${line.disc}</DISCOUNT>` : ''}<AMOUNT>${amount(value)}</AMOUNT>${qty}${batch}${extra}`);
+  };
+
+  const body = (v) => {
+    if (v.doc) {
+      const effect = DOC_TYPES[v.type];
+      const note = v.type === 'Delivery Note' || v.type === 'Receipt Note';
+      const lines = v.doc.lines.map((l) => {
+        const incoming = effect === 'journal' ? l.dir === 'in' : effect === 'count' ? true : effect ? effect > 0 : /Purchase|Out Order/.test(v.type);
+        const name = effect === 'journal' ? (incoming ? 'INVENTORYENTRIESIN' : 'INVENTORYENTRIESOUT') : 'ALLINVENTORYENTRIES';
+        const value = Math.round(l.qty * (l.rate || 0)) * (incoming ? 1 : -1);
+        return stockLine(name, { ...l, rate: l.rate || 0 }, value, incoming, '', note ? numberOf(v) : '');
+      }).join('');
+      return `${tag('PARTYLEDGERNAME', ledger.get(v.doc.partyId)?.name)}${tag('REFERENCE', v.doc.ref)}${lines}`;
+    }
+    if (!v.invoice) return v.entries.map((e) => entry('ALLLEDGERENTRIES', e)).join('');
+    const inv = v.invoice;
+    const kind = INVOICE_KINDS[inv.kind];
+    const sign = kind.partyDr ? -1 : 1; // of the goods side: + is a debit
+    const goods = v.entries.find((e) => ledger.get(e.ledgerId)?.group === kind.group);
+    const lines = inv.lines.map((l) => {
+      const allocation = goods ? list('ACCOUNTINGALLOCATIONS', `${tag('LEDGERNAME', ledger.get(goods.ledgerId).name)}<ISDEEMEDPOSITIVE>${sign > 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${amount(sign * l.taxable)}</AMOUNT>`) : '';
+      const note = byId.get(l.tracked || inv.tracking);
+      return stockLine('ALLINVENTORYENTRIES', l, sign * l.taxable, kind.stock > 0, allocation, note ? numberOf(note) : '');
+    }).join('');
+    // Whatever the item lines do not carry stays as an ordinary ledger entry.
+    const rest = v.entries.map((e) => (e === goods ? { ...e, amount: e.amount - sign * inv.lines.reduce((t, l) => t + l.taxable, 0) } : e)).filter((e) => e.amount);
+    return `${tag('PARTYLEDGERNAME', ledger.get(inv.party.id)?.name || inv.party.name)}${tag('REFERENCE', inv.ref)}<ISINVOICE>Yes</ISINVOICE>${rest.map((e) => entry('LEDGERENTRIES', e)).join('')}${lines}`;
+  };
+
+  const units = [...new Set(items.map((i) => i.unit))];
+  const unused = (kind, names) => [...new Set([...of(kind).map((m) => m.name), ...names.filter(Boolean)])];
   const rows = [
-    ...ledgers.map((l) => msg(`<LEDGER NAME="${esc(l.name)}" ACTION="Create"><NAME>${esc(l.name)}</NAME><PARENT>${esc(l.group)}</PARENT><OPENINGBALANCE>${amount(l.opening)}</OPENINGBALANCE>${l.gstin ? `<PARTYGSTIN>${esc(l.gstin)}</PARTYGSTIN>` : ''}</LEDGER>`)),
-    ...[...new Set(items.map((i) => i.unit))].map((u) => msg(`<UNIT NAME="${esc(u)}" ACTION="Create"><NAME>${esc(u)}</NAME><ISSIMPLEUNIT>Yes</ISSIMPLEUNIT></UNIT>`)),
-    ...items.map((i) => msg(`<STOCKITEM NAME="${esc(i.name)}" ACTION="Create"><NAME>${esc(i.name)}</NAME><BASEUNITS>${esc(i.unit)}</BASEUNITS><OPENINGBALANCE>${i.openingQty} ${esc(i.unit)}</OPENINGBALANCE><OPENINGRATE>${(i.openingRate / 100).toFixed(2)}/${esc(i.unit)}</OPENINGRATE></STOCKITEM>`)),
-    ...vouchers.filter((v) => v.entries.length).map((v) => msg(`<VOUCHER VCHTYPE="${esc(v.type)}" ACTION="Create"><DATE>${v.date.replaceAll('-', '')}</DATE><VOUCHERTYPENAME>${esc(v.type)}</VOUCHERTYPENAME><VOUCHERNUMBER>${v.number}</VOUCHERNUMBER><NARRATION>${esc(v.narration)}</NARRATION>${v.entries.map((e) => `<ALLLEDGERENTRIES.LIST><LEDGERNAME>${esc(names.get(e.ledgerId))}</LEDGERNAME><ISDEEMEDPOSITIVE>${e.amount > 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${amount(e.amount)}</AMOUNT></ALLLEDGERENTRIES.LIST>`).join('')}</VOUCHER>`)),
+    ...of('group').map((g) => master('GROUP', g.name, tag('PARENT', OUT_GROUPS[g.data.under] || g.data.under))),
+    ...ledgers.map((l) => master('LEDGER', l.name, `${tag('PARENT', OUT_GROUPS[l.group] || l.group)}<OPENINGBALANCE>${amount(l.opening)}</OPENINGBALANCE>${tag('PARTYGSTIN', l.gstin)}${l.address ? list('ADDRESS', tag('ADDRESS', l.address)) : ''}`)),
+    ...units.map((u) => master('UNIT', u, '<ISSIMPLEUNIT>Yes</ISSIMPLEUNIT>')),
+    ...unused('stockgroup', items.map((i) => i.stockGroup)).map((n) => master('STOCKGROUP', n, tag('PARENT', of('stockgroup').find((m) => m.name === n)?.data.under))),
+    ...unused('godown', items.flatMap((i) => [i.godown, ...(i.openingLots ?? []).map((l) => l.godown)])).map((n) => master('GODOWN', n, tag('PARENT', of('godown').find((m) => m.name === n)?.data.under))),
+    ...items.map((i) => {
+      const lots = (i.openingLots ?? []).map((l) => list('BATCHALLOCATIONS', `${tag('GODOWNNAME', l.godown || 'Main Location')}${tag('BATCHNAME', l.batch || 'Primary Batch')}<OPENINGBALANCE>${l.qty} ${esc(i.unit)}</OPENINGBALANCE>`)).join('');
+      const gst = i.gst || i.hsn ? list('GSTDETAILS', `${tag('HSNCODE', i.hsn)}${list('STATEWISEDETAILS', list('RATEDETAILS', `<GSTRATEDUTYHEAD>IGST</GSTRATEDUTYHEAD><GSTRATE>${i.gst}</GSTRATE>`))}`) : '';
+      return master('STOCKITEM', i.name, `${tag('PARENT', i.stockGroup)}${tag('BASEUNITS', i.unit)}<OPENINGBALANCE>${i.openingQty} ${esc(i.unit)}</OPENINGBALANCE><OPENINGRATE>${fixed(i.openingRate)}/${esc(i.unit)}</OPENINGRATE><OPENINGVALUE>${amount(Math.round(i.openingQty * i.openingRate))}</OPENINGVALUE>${gst}${lots}`);
+    }),
+    ...vouchers.filter((v) => v.entries.length || v.doc).map((v) => msg(`<VOUCHER VCHTYPE="${esc(v.type)}" ACTION="Create"><DATE>${v.date.replaceAll('-', '')}</DATE>${tag('VOUCHERTYPENAME', v.type)}${tag('VOUCHERNUMBER', numberOf(v))}${tag('NARRATION', v.narration)}${v.meta?.optional ? '<ISOPTIONAL>Yes</ISOPTIONAL>' : ''}${v.meta?.postDated ? '<ISPOSTDATED>Yes</ISPOSTDATED>' : ''}${body(v)}</VOUCHER>`)),
   ];
   return `<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME></REQUESTDESC><REQUESTDATA>\n${rows.join('\n')}\n</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>\n`;
 }

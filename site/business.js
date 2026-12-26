@@ -178,9 +178,10 @@ export function businessViews(ui) {
       partyId: inv.party.id,
       ref: inv.ref,
       tracking: inv.tracking || '',
+      other: inv.imported ? inv.roundOff : 0,
       narration: v.narration,
       interstate: inv.interstate,
-      lines: inv.lines.map((l) => ({ godown: l.godown || '', batch: l.batch || '', expiry: l.expiry || '', itemId: l.itemId, qty: String(l.qty), rate: (l.rate / 100).toFixed(2), disc: l.disc || '', gst: l.gst })),
+      lines: inv.lines.map((l) => ({ godown: l.godown || '', batch: l.batch || '', expiry: l.expiry || '', itemId: l.itemId, qty: String(l.qty), rate: (l.rate / 100).toFixed(2), disc: l.disc || '', gst: inv.imported && !(inv.cgst + inv.sgst + inv.igst) ? 0 : l.gst })),
     };
     location.hash = `#invoice/edit/${v.id}`;
   }
@@ -194,6 +195,7 @@ export function businessViews(ui) {
       const t = computeInvoice(lines, draft.interstate);
       const tax = draft.interstate ? `IGST ${rupees(t.igst)}` : `CGST ${rupees(t.cgst)} · SGST ${rupees(t.sgst)}`;
       totals.textContent = `Taxable ${rupees(t.taxable)} · ${tax} · Total ${rupees(t.total)}`;
+      if (draft.other) totals.textContent += ` (+ Tally ke extra charges ${rupees(draft.other)}, round off dobara nahi hota)`;
     };
 
     const parties = state.ledgers.filter((l) => ['Sundry Debtors', 'Sundry Creditors', 'Cash-in-Hand', 'Bank Accounts'].includes(l.group));

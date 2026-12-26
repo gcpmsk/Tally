@@ -23,6 +23,8 @@ const entry = (tag, name, amount, more = '') => `<${tag}><LEDGERNAME>${name}</LE
 const goods = (qty, amount, positive, more = '', batch = '') => `<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>Pen</STOCKITEMNAME><ISDEEMEDPOSITIVE>${positive}</ISDEEMEDPOSITIVE><RATE>10.00/Nos</RATE><AMOUNT>${amount}</AMOUNT><ACTUALQTY> ${qty} Nos</ACTUALQTY><BATCHALLOCATIONS.LIST><GODOWNNAME>Shop</GODOWNNAME>${batch}<ACTUALQTY> ${qty} Nos</ACTUALQTY><AMOUNT>${amount}</AMOUNT></BATCHALLOCATIONS.LIST>${more}</ALLINVENTORYENTRIES.LIST>`;
 const voucher = (type, date, number, body) => `<VOUCHER VCHTYPE="${type}"><DATE>${date}</DATE><VOUCHERTYPENAME>${type}</VOUCHERTYPENAME><VOUCHERNUMBER>${number}</VOUCHERNUMBER>${body}</VOUCHER>`;
 
+export const freight = wrap(ledger('Freight', 'Indirect Incomes') + voucher('Sales', '20260406', 'S/2', `<PARTYLEDGERNAME>Cash</PARTYLEDGERNAME>${entry('LEDGERENTRIES.LIST', 'Cash', '-25.00')}${entry('LEDGERENTRIES.LIST', 'Freight', '5.00')}${goods(2, '20.00', 'No', '<ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>Sales</LEDGERNAME><AMOUNT>20.00</AMOUNT></ACCOUNTINGALLOCATIONS.LIST>')}`));
+
 export const daybook = wrap([
   voucher('Receipt Note', '20260401', '1', goods(5, '-50.00', 'Yes')),
   voucher('Delivery Note', '20260402', 'DN7', goods(2, '20.00', 'No')),

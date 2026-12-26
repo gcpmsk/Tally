@@ -280,12 +280,21 @@ export function moreReports(ui, masters) {
 
   const payrolls = (p) => state.vouchers.filter((v) => v.meta?.payroll && inRange(v, p));
 
-  const paySheet = (p) => grid('pay-sheet', ['Mahina', 'Employee', 'Basic', 'HRA', 'Other', 'Gross', 'PF', 'ESI', 'PT', 'TDS', 'Net', 'Employer PF', 'Employer ESI'],
-    payrolls(p).flatMap((v) => v.meta.payroll.rows.map((r) => [v.meta.payroll.month, r.name, ...['basic', 'hra', 'other', 'gross', 'pf', 'esi', 'pt', 'tds', 'net', 'employerPf', 'employerEsi'].map((k) => ({ p: r[k] }))])));
+  const paySheet = (p) => grid('pay-sheet', ['Mahina', 'Employee', 'Basic', 'HRA', 'Other', 'Gross', 'PF', 'ESI', 'PT', 'TDS', 'Net', 'Employer PF', 'Employer ESI', 'Pay head earning', 'Pay head deduction'],
+    payrolls(p).flatMap((v) => v.meta.payroll.rows.map((r) => [v.meta.payroll.month, r.name, ...['basic', 'hra', 'other', 'gross', 'pf', 'esi', 'pt', 'tds', 'net', 'employerPf', 'employerEsi'].map((k) => ({ p: r[k] })), { p: r.extra ?? 0 }, { p: r.ded ?? 0 }])));
+
+  /* ── TDS return working (26Q from vouchers, 24Q from payroll) ── */
+  const tds26q = (p) => grid('tds-26q', ['Tarikh', 'Deductee', 'PAN', 'Section', 'Amount paid', 'Rate %', 'TDS'],
+    state.vouchers.filter((v) => v.meta?.tds?.amount && inRange(v, p)).sort((a, b) => a.date.localeCompare(b.date)).map((v) => {
+      const t = v.meta.tds;
+      return [showDate(v.date), ledger(t.partyId)?.name ?? '', extra('ledgerx', t.partyId).pan ?? 'PAN nahi', t.section, { p: t.base }, t.rate, { p: t.amount }];
+    }));
+  const tds24q = (p) => grid('tds-24q', ['Mahina', 'Employee', 'PAN', 'Section', 'Gross salary', 'TDS'],
+    payrolls(p).flatMap((v) => v.meta.payroll.rows.map((r) => [v.meta.payroll.month, r.name, extra('employee', r.name).pan ?? 'PAN nahi', '192', { p: r.gross }, { p: r.tds ?? 0 }])));
 
   const paySlips = (p) => payrolls(p).flatMap((v) => v.meta.payroll.rows.map((r) => h('article', { class: 'card invoice letter' },
     h('h3', {}, `Pay Slip — ${v.meta.payroll.month}`), h('strong', {}, state.company), h('p', {}, r.name),
-    table([col('Head'), num('Amount')], [['Basic', rupees(r.basic)], ['HRA', rupees(r.hra)], ['Other', rupees(r.other)], ['Less: PF', rupees(r.pf)], ['Less: ESI', rupees(r.esi)], ['Less: PT', rupees(r.pt)], ['Less: TDS', rupees(r.tds ?? 0)]], { foot: [['Net pay', rupees(r.net)]] }),
+    table([col('Head'), num('Amount')], [['Basic', rupees(r.basic)], ['HRA', rupees(r.hra)], ['Other', rupees(r.other)], ['Less: PF', rupees(r.pf)], ['Less: ESI', rupees(r.esi)], ['Less: PT', rupees(r.pt)], ['Less: TDS', rupees(r.tds ?? 0)], ...(r.heads ?? []).map((x) => [x.type === 'deduction' ? `Less: ${x.name}` : x.name, rupees(x.amount)])], { foot: [['Net pay', rupees(r.net)]] }),
     h('p', {}, amountInWords(r.net)))));
 
   /* ── exceptions ── */
@@ -356,7 +365,7 @@ export function moreReports(ui, masters) {
       ['so', 'Sales Order Outstanding', () => orderBook('Sales Order')], ['po', 'Purchase Order Outstanding', () => orderBook('Purchase Order')],
       ['stockvouchers', 'Inventory Vouchers Register', (p) => grid('stock-vouchers', ['Tarikh', 'Voucher', 'Ref', 'Items'], state.vouchers.filter((v) => Object.hasOwn(DOC_TYPES, v.type) && inRange(v, p)).map((v) => [showDate(v.date), h('a', { href: `#doc/edit/${v.id}` }, `${v.type} #${v.number}`), v.doc.ref, v.doc.lines.map((l) => `${l.name} × ${l.qty}`).join(', ')]))],
     ]],
-    ['Statutory & Payroll', [['tds', 'TDS / TCS Report', tds], ['paysheet', 'Pay Sheet / PF / ESI', paySheet], ['payslips', 'Pay Slips', paySlips]]],
+    ['Statutory & Payroll', [['tds', 'TDS / TCS Report', tds], ['paysheet', 'Pay Sheet / PF / ESI', paySheet], ['payslips', 'Pay Slips', paySlips], ['tds26q', 'TDS 26Q working', tds26q], ['tds24q', 'TDS 24Q working', tds24q]]],
     ['Exception Reports', [['negative', 'Negative Stock / Cash / Credit', negative], ['optional', 'Optional Vouchers', () => parked('optional')], ['postdated', 'Post-dated Vouchers', () => parked('postDated')]]],
   ];
 

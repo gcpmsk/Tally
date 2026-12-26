@@ -22,7 +22,8 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 - Kai companies, Owner / Staff / Viewer users, Edit Log, backup aur restore
 - POS billing (cash, barcode, receipt), bill ko WhatsApp / email par bhejne ka link
 - GSTR-2B JSON matching, PF ECR file, salary tax aur gratuity ka andaza, FIFO stock value, password wala backup
-- Tally XML import / export, Excel (CSV) import / export, calculator
+- Tally XML import / export (item lines aur stock vouchers ke saath), Excel (CSV) import / export, budget CSV import, calculator
+- Pay heads, attendance, TDS 26Q / 24Q working sheet, Split Company, Tally se aaye item bill ka edit
 
 ## Tally se poora data lana
 
@@ -35,20 +36,9 @@ Aata hai: groups, ledgers (opening, GSTIN, address, bill-wise, credit limit), st
 HSN, GST, BOM, price list), units, godowns, cost centres, currencies, voucher types, employees, accounting aur stock /
 order vouchers, item invoices, cheque / bank date. Cancelled aur unsupported voucher "chhute hue" file me likhe jaate hain.
 
-## TallyPrime se farak (abhi nahi hai)
+## TallyPrime se farak
 
-- GST / e-invoice / e-way portal aur bank se seedha connection
-- TDS return (24Q/26Q), attendance vouchers, salary structure / pay heads
-- TDL customisation, Tally.NET remote access, data sync, TallyVault (sirf backup file lock hoti hai), split company
-- Tally ki data files (.900) seedhe nahi khulti; XML export karke import karein
-- Custom security levels, dusri bhashayein, app se seedha email / WhatsApp bhejna (PDF attach nahi hota)
-- Job work ke reports, POS voucher type, scenario columns, comparative (multi-column) reports
-
-Seemayein: import asli TallyPrime export par abhi jaancha nahi gaya (sirf banaye hue sample par). Stock value weighted
-average; salary structure aur budget import nahi hote; Tally se aayi item invoice alter nahi hoti (delete karke nayi
-banayein); bina item wali GST entry GST report me nahi ginti. XML **export** me item lines aur stock vouchers nahi jaate.
-Cloudflare free plan ki D1 roz ki write limit bade data par kam pad sakti hai.
-GST JSON, GSTR-2A / 2B matching aur PF ECR asli portal file par jaanche nahi gaye. Staff / Viewer owner ki sabhi companies dekh sakte hain.
+Poori list: [docs/BACHA-HUA.txt](docs/BACHA-HUA.txt).
 
 ## Pehli baar setup (ek hi baar)
 

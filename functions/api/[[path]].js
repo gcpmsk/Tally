@@ -590,17 +590,43 @@ async function namedLedger(db, userId, name, group) {
 
 /** The double entry behind an invoice. */
 async function invoiceEntries(db, userId, kind, invoice) {
+  // A Tally bill goes back to the ledgers it came with.
+  const own = invoice.imported ? new Set((await db.prepare('SELECT id FROM ledgers WHERE user_id = ?').bind(userId).all()).results.map((l) => l.id)) : null;
   const side = kind.partyDr ? 1 : -1;
   const entries = [{ ledgerId: invoice.party.id, amount: side * invoice.total }];
-  const post = async (name, group, amount) => {
-    if (amount) entries.push({ ledgerId: await namedLedger(db, userId, name, group), amount });
+  const post = async (name, group, amount, mapped) => {
+    if (amount) entries.push({ ledgerId: own?.has(mapped) ? mapped : await namedLedger(db, userId, name, group), amount });
   };
-  await post(kind.ledger, kind.group, -side * invoice.taxable);
+  await post(kind.ledger, kind.group, -side * invoice.taxable, invoice.ledgers?.goods);
   for (const tax of ['cgst', 'sgst', 'igst']) {
-    await post(`${kind.tax} ${tax.toUpperCase()}`, 'Duties & Taxes', -side * invoice[tax]);
+    await post(`${kind.tax} ${tax.toUpperCase()}`, 'Duties & Taxes', -side * invoice[tax], invoice.ledgers?.[tax]);
   }
-  await post('Round Off', 'Indirect Expenses', -side * invoice.roundOff);
+  if (invoice.imported) entries.push(...invoice.charges.map(({ ledgerId, amount }) => ({ ledgerId, amount })));
+  else await post('Round Off', 'Indirect Expenses', -side * invoice.roundOff);
   return entries;
+}
+
+/** Freight, round off and other charges of a Tally bill stay as they were. */
+function keepImported(kind, invoice, prior) {
+  if (!prior.ledgers) fail(409, 'Ye purana Tally import hai — edit ke liye nayi company me dobara import karein.');
+  const side = kind.partyDr ? 1 : -1;
+  const charges = prior.charges ?? [];
+  const other = -side * charges.reduce((t, c) => t + c.amount, 0);
+  if (prior.roundOff !== other) fail(409, 'Is Tally bill ke extra charges ka ledger pata nahi — delete karke nayi banayein.');
+  const lines = invoice.lines.map((l) => {
+    const tracked = prior.lines.find((o) => o.itemId === l.itemId)?.tracked;
+    return tracked ? { ...l, tracked } : l;
+  });
+  const total = invoice.taxable + invoice.cgst + invoice.sgst + invoice.igst + other;
+  Object.assign(invoice, { imported: true, ledgers: prior.ledgers, charges, lines, roundOff: other, total });
+}
+
+/** Bill-wise and cost splits of an altered Tally bill: one party bill follows the new total. */
+async function altered(db, userId, id, partyId, amount) {
+  const row = await db.prepare('SELECT data FROM voucher_meta WHERE voucher_id = ? AND user_id = ?').bind(id, userId).first();
+  if (!row) return null;
+  const { bills = [], costs, costCentre, ...meta } = JSON.parse(row.data);
+  return bills.length === 1 && bills[0].ledgerId === partyId ? { ...meta, bills: [{ ...bills[0], amount }] } : meta;
 }
 
 async function saveInvoice(ctx) {
@@ -610,11 +636,14 @@ async function saveInvoice(ctx) {
     const old = await db.prepare('SELECT type FROM vouchers WHERE id = ? AND user_id = ?').bind(id, user.books).first();
     if (!old) fail(404, 'Invoice nahi mila.');
     const saved = await db.prepare('SELECT data FROM invoices WHERE voucher_id = ? AND user_id = ?').bind(id, user.books).first();
-    if (saved && JSON.parse(saved.data).imported) fail(409, 'Ye Tally se aayi invoice hai. Badalne se extra charges kho sakte hain — delete karke nayi banayein.');
     if (old.type !== kind.type) fail(400, 'Invoice type badla nahi ja sakta.');
+    const prior = saved && JSON.parse(saved.data);
+    if (prior?.imported) keepImported(kind, invoice, prior);
   }
   const voucherId = id ?? crypto.randomUUID();
   const entries = await invoiceEntries(db, user.books, kind, invoice);
+  await rejectForeignLedgers(db, user.books, entries);
+  const meta = invoice.imported ? await altered(db, user.books, voucherId, invoice.party.id, entries[0].amount) : null;
   const header = id
     ? db.prepare('UPDATE vouchers SET date = ?, narration = ? WHERE id = ? AND user_id = ?').bind(date, narration, id, user.books)
     : db
@@ -630,6 +659,7 @@ async function saveInvoice(ctx) {
     db
       .prepare('INSERT OR REPLACE INTO invoices (voucher_id, user_id, data) VALUES (?, ?, ?)')
       .bind(voucherId, user.books, JSON.stringify(invoice)),
+    ...(meta ? [saveMeta(db, user.books, voucherId, meta)] : []),
   ]);
   return json({ id: voucherId }, id ? 200 : 201);
 }
@@ -751,7 +781,7 @@ async function updateMeta({ db, user, body, id }) {
   return json({ ok: true });
 }
 
-const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'stockcategory', 'costcategory', 'vouchertype'];
+const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'payhead', 'attendance', 'stockcategory', 'costcategory', 'vouchertype'];
 
 function masterInput(body) {
   if (!MASTER_KINDS.includes(body.kind)) fail(400, 'Master type galat hai.');

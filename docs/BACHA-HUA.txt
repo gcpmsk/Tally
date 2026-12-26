@@ -1,0 +1,67 @@
+TALLY KA BACHA HUA KAAM  (26-12-2026)
+=====================================
+Ye list is app ke code aur TallyPrime ke jaane-maane features se bani hai.
+TallyPrime ke har screen se ek-ek karke milaan NAHI hua, isliye kuch chhoot sakta hai.
+
+A) IS BAAR BAN GAYA
+-------------------
+- Tally XML export me item lines aur stock / order vouchers
+- Tally se aaya item bill edit (freight / round off waise hi rehte hain)
+- Pay heads (salary structure) aur attendance
+- TDS 26Q / 24Q working sheet (Excel). Ye return file NAHI hai
+- Budget import: Excel CSV se (Tally XML se nahi)
+- Split Company (Utilities me)
+
+Pehle se bana: Tally import (ledgers, stock items, godown / batch, GST, BOM,
+price list, cost centre, employees, accounting / stock / order vouchers,
+item bills), tukdon me upload aur import report, group-wise Balance Sheet /
+P&L / Trial Balance, Monthly Summary, Statistics, Memorandum, Reversing
+Journal, salary TDS (andaza), GSTR-2A matching.
+
+B) ABHI NAHI HAI - bahar ki cheez chahiye
+-----------------------------------------
+- GST / e-invoice / e-way portal se seedha connection (GSP / API login chahiye)
+- Bank se seedha connection (bank ka API chahiye)
+- Tally ki .900 data file seedhe kholna (band format; XML export karke laayein)
+- TDS return file 24Q / 26Q / 27EQ (NSDL format aur FVU jaanch)
+
+C) ABHI NAHI HAI - app me banana baaki
+--------------------------------------
+- TDL customisation
+- TallyVault jaisa data encryption (abhi sirf backup file lock hoti hai)
+- Data sync (do alag systems ke beech)
+- Custom security levels (abhi sirf Owner / Staff / Viewer)
+- Dusri bhashayein
+- App se seedha email / WhatsApp par PDF bhejna
+- Job work reports, POS voucher type, scenario columns, comparative reports
+- GST: cess, reverse charge, composition scheme, GSTR-9
+- Group company (kai companies ka jod)
+- XML export me bill-wise, cost centre, BOM, price list, employees, pay heads,
+  cheque / bank date
+- Budget Tally XML se import
+- Tally ke attendance voucher aur pay head XML se import
+- Pay head me slab / formula, leave types, overtime (abhi sirf fixed ya % of Basic
+  aur haazri ke din)
+- Purane pending orders split company me le jaana
+
+D) TALLY SILVER / GOLD
+----------------------
+Silver = ek user (ek PC). Gold = kai user ek saath (LAN). Features lagbhag
+same hain; mukhya farak users ki ginti ka hai.
+- Is app me kai user login kar sakte hain (Owner / Staff / Viewer), browser se,
+  kahin se bhi. Isliye alag remote access ki zaroorat nahi.
+- Bahut saare user ek saath entry karein, is par load test nahi hua.
+- Staff / Viewer owner ki sabhi companies dekh sakte hain.
+- Internet ke bina (offline) ye app nahi chalti. Tally chalta hai.
+
+E) DHYAN DEIN - jaanch baaki
+
+- Import / export asli TallyPrime file par test nahi hua (sirf sample par).
+- Import ke baad Trial Balance aur Stock Summary Tally se zaroor milayein.
+- GST JSON, GSTR-2A / 2B, PF ECR asli portal par test nahi hue.
+- TDS ka hisaab andaza hai; CA se jaanch karwayein.
+- Tally bill edit me ek se zyada sales / tax ledger ho to raqam ek ledger me
+  aa jaati hai. Ek se zyada bill reference ya cost centre wala bill edit karne
+  par wo batwara hat jaata hai.
+- Split me stock rate paise tak round hota hai (kuch paise ka farak ho sakta).
+- Cloudflare free plan ki roz ki write limit bade data par kam pad sakti hai.

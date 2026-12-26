@@ -407,6 +407,20 @@ const fixed = (p) => (p / 100).toFixed(2);
 const tag = (name, value) => (value === '' || value === undefined || value === null ? '' : `<${name}>${esc(value)}</${name}>`);
 const list = (name, body) => `<${name}.LIST>${body}</${name}.LIST>`;
 
+const day = (d) => String(d ?? '').replaceAll('-', '');
+const CATEGORY = 'Primary Cost Category';
+const sum = (rows) => rows.reduce((t, r) => t + r.amount, 0);
+/** Split `total` in the proportion of `rows`; the last row takes the odd paise. */
+const share = (rows, total) => {
+  const whole = sum(rows);
+  let left = total;
+  return rows.map((r, i) => {
+    const part = i === rows.length - 1 ? left : Math.round((total * r.amount) / whole);
+    left -= part;
+    return { ...r, amount: part };
+  });
+};
+
 /** Masters, accounting vouchers, item invoices and stock / order vouchers, in Tally's import format. */
 export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
   const ledger = new Map(ledgers.map((l) => [l.id, l]));
@@ -416,7 +430,50 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
   const msg = (body) => `<TALLYMESSAGE>${body}</TALLYMESSAGE>`;
   const master = (type, name, body) => msg(`<${type} NAME="${esc(name)}" ACTION="Create">${tag('NAME', name)}${body}</${type}>`);
   const numberOf = (v) => v.meta?.voucherNo || String(v.number);
-  const entry = (name, e) => list(name, `${tag('LEDGERNAME', ledger.get(e.ledgerId)?.name)}<ISDEEMEDPOSITIVE>${e.amount > 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${amount(e.amount)}</AMOUNT>`);
+  const extra = new Map(of('ledgerx').map((m) => [m.name, m.data]));
+  const ordered = [...vouchers].sort((a, b) => a.date.localeCompare(b.date));
+  const from = day(ordered[0]?.date || new Date().toISOString().slice(0, 10));
+  const seen = new Set(ledgers.flatMap((l) => (extra.get(l.id)?.openBills ?? []).map((b) => `${l.id}|${b.ref}`)));
+  const billWise = new Set();
+  const costLedgers = new Set();
+  const isParty = (l) => ['Sundry Debtors', 'Sundry Creditors'].includes(l?.group);
+  const sameSide = (rows, e) => rows.filter((r) => Math.sign(r.amount) === Math.sign(e.amount));
+
+  const billXml = (v, e) => {
+    const mine = (v.meta?.bills ?? []).filter((b) => b.ledgerId === e.ledgerId);
+    let rows = [mine, sameSide(mine, e)].find((r) => r.length && sum(r) === e.amount);
+    if (!rows) {
+      if (!isParty(ledger.get(e.ledgerId))) return '';
+      const ref = (!v.meta?.bills && v.meta?.billRef) || v.invoice?.ref || (v.invoice ? `${v.type} #${v.number}` : '');
+      rows = [{ ref, amount: e.amount }];
+    }
+    billWise.add(e.ledgerId);
+    return rows.map((b) => {
+      const key = `${e.ledgerId}|${b.ref}`;
+      const type = b.type || (!b.ref ? 'On Account' : seen.has(key) ? 'Agst Ref' : 'New Ref');
+      seen.add(key);
+      return list('BILLALLOCATIONS', `${tag('NAME', b.ref)}<BILLTYPE>${esc(type)}</BILLTYPE><AMOUNT>${amount(b.amount)}</AMOUNT>`);
+    }).join('');
+  };
+  const costXml = (v, e) => {
+    let rows = sameSide((v.meta?.costs ?? []).filter((c) => c.ledgerId === e.ledgerId), e);
+    const nature = GROUPS[ledger.get(e.ledgerId)?.group]?.nature;
+    if (!v.meta?.costs && v.meta?.costCentre && (nature === 'income' || nature === 'expense')) rows = [{ centre: v.meta.costCentre, amount: e.amount }];
+    if (!rows.length) return '';
+    costLedgers.add(e.ledgerId);
+    const groups = new Map();
+    for (const r of share(rows, e.amount)) {
+      const category = of('costcentre').find((m) => m.name === r.centre)?.data.category || CATEGORY;
+      groups.set(category, [...(groups.get(category) ?? []), r]);
+    }
+    const sign = `<ISDEEMEDPOSITIVE>${e.amount > 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE>`;
+    return [...groups].map(([category, part]) => list('CATEGORYALLOCATIONS', `${tag('CATEGORY', category)}${sign}${part.map((r) => list('COSTCENTREALLOCATIONS', `${tag('NAME', r.centre)}<AMOUNT>${amount(r.amount)}</AMOUNT>`)).join('')}`)).join('');
+  };
+  const bankXml = (v, e) => {
+    if (!['Bank Accounts', 'Bank OD A/c'].includes(ledger.get(e.ledgerId)?.group) || !(v.meta?.chequeNo || v.meta?.bankDate)) return '';
+    return list('BANKALLOCATIONS', `<DATE>${day(v.date)}</DATE><INSTRUMENTDATE>${day(v.date)}</INSTRUMENTDATE>${tag('BANKERSDATE', day(v.meta.bankDate))}<TRANSACTIONTYPE>${v.meta.chequeNo ? 'Cheque' : 'Others'}</TRANSACTIONTYPE>${tag('INSTRUMENTNUMBER', v.meta.chequeNo)}<AMOUNT>${amount(e.amount)}</AMOUNT>`);
+  };
+  const entry = (name, e, v) => list(name, `${tag('LEDGERNAME', ledger.get(e.ledgerId)?.name)}<ISDEEMEDPOSITIVE>${e.amount > 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${amount(e.amount)}</AMOUNT>${billXml(v, e)}${costXml(v, e)}${bankXml(v, e)}`);
 
   /** One item line. `value` is signed the app's way: goods coming in are positive. */
   const stockLine = (name, line, value, incoming, extra = '', track = '') => {
@@ -438,35 +495,61 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
       }).join('');
       return `${tag('PARTYLEDGERNAME', ledger.get(v.doc.partyId)?.name)}${tag('REFERENCE', v.doc.ref)}${lines}`;
     }
-    if (!v.invoice) return v.entries.map((e) => entry('ALLLEDGERENTRIES', e)).join('');
+    if (!v.invoice) return v.entries.map((e) => entry('ALLLEDGERENTRIES', e, v)).join('');
     const inv = v.invoice;
     const kind = INVOICE_KINDS[inv.kind];
     const sign = kind.partyDr ? -1 : 1; // of the goods side: + is a debit
     const goods = v.entries.find((e) => ledger.get(e.ledgerId)?.group === kind.group);
     const lines = inv.lines.map((l) => {
-      const allocation = goods ? list('ACCOUNTINGALLOCATIONS', `${tag('LEDGERNAME', ledger.get(goods.ledgerId).name)}<ISDEEMEDPOSITIVE>${sign > 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${amount(sign * l.taxable)}</AMOUNT>`) : '';
+      const allocation = goods ? list('ACCOUNTINGALLOCATIONS', `${tag('LEDGERNAME', ledger.get(goods.ledgerId).name)}<ISDEEMEDPOSITIVE>${sign > 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${amount(sign * l.taxable)}</AMOUNT>${costXml(v, { ledgerId: goods.ledgerId, amount: sign * l.taxable })}`) : '';
       const note = byId.get(l.tracked || inv.tracking);
       return stockLine('ALLINVENTORYENTRIES', l, sign * l.taxable, kind.stock > 0, allocation, note ? numberOf(note) : '');
     }).join('');
     // Whatever the item lines do not carry stays as an ordinary ledger entry.
     const rest = v.entries.map((e) => (e === goods ? { ...e, amount: e.amount - sign * inv.lines.reduce((t, l) => t + l.taxable, 0) } : e)).filter((e) => e.amount);
-    return `${tag('PARTYLEDGERNAME', ledger.get(inv.party.id)?.name || inv.party.name)}${tag('REFERENCE', inv.ref)}<ISINVOICE>Yes</ISINVOICE>${rest.map((e) => entry('LEDGERENTRIES', e)).join('')}${lines}`;
+    return `${tag('PARTYLEDGERNAME', ledger.get(inv.party.id)?.name || inv.party.name)}${tag('REFERENCE', inv.ref)}<ISINVOICE>Yes</ISINVOICE>${rest.map((e) => entry('LEDGERENTRIES', e, v)).join('')}${lines}`;
   };
 
+  const voucherRows = ordered.filter((v) => v.entries.length || v.doc).map((v) => msg(`<VOUCHER VCHTYPE="${esc(v.type)}" ACTION="Create"><DATE>${v.date.replaceAll('-', '')}</DATE>${tag('VOUCHERTYPENAME', v.meta?.voucherType || v.type)}${tag('VOUCHERNUMBER', numberOf(v))}${tag('NARRATION', v.narration)}${v.meta?.optional ? '<ISOPTIONAL>Yes</ISOPTIONAL>' : ''}${v.meta?.postDated ? '<ISPOSTDATED>Yes</ISPOSTDATED>' : ''}${body(v)}</VOUCHER>`));
+  const ledgerMore = (l) => {
+    const x = extra.get(l.id) ?? {};
+    const bills = (x.openBills ?? []).map((b) => list('BILLALLOCATIONS', `${tag('BILLDATE', day(b.date))}${tag('NAME', b.ref)}<OPENINGBALANCE>${amount(b.amount)}</OPENINGBALANCE>`)).join('');
+    return `${isParty(l) || billWise.has(l.id) || bills ? '<ISBILLWISEON>Yes</ISBILLWISEON>' : ''}${costLedgers.has(l.id) ? '<ISCOSTCENTRESON>Yes</ISCOSTCENTRESON>' : ''}${tag('INCOMETAXNUMBER', x.pan)}${tag('LEDGERMOBILE', x.phone)}${tag('EMAIL', x.email)}${x.creditDays ? `<BILLCREDITPERIOD>${x.creditDays} Days</BILLCREDITPERIOD>` : ''}${x.creditLimit ? `<CREDITLIMIT>${fixed(x.creditLimit)}</CREDITLIMIT>` : ''}${tag('BANKINGCONFIGBANK', x.bank)}${tag('BANKDETAILS', x.account)}${tag('IFSCODE', x.ifsc)}${bills}`;
+  };
+  /** Price list, standard price / cost and BOM of one stock item. */
+  const itemMore = (i) => {
+    const rate = (p) => `<RATE>${fixed(p)}/${esc(i.unit)}</RATE>`;
+    const standard = (name, p) => (p ? list(name, `<DATE>${from}</DATE>${rate(p)}`) : '');
+    const prices = of('pricelist').filter((m) => m.data.itemId === i.id).map((m) => list('FULLPRICELIST', `${tag('PRICELEVEL', m.data.level)}<DATE>${from}</DATE>${list('PRICELEVELLIST', `<DATE>${from}</DATE>${rate(m.data.rate || 0)}${tag('DISCOUNT', m.data.disc)}`)}`)).join('');
+    const boms = of('bom').filter((m) => m.data.itemId === i.id).map((m) => {
+      const parts = Object.keys(m.data).filter((k) => /^c\d+$/.test(k) && item.has(m.data[k]) && Number(m.data[`q${k.slice(1)}`]) > 0).map((k) => {
+        const c = item.get(m.data[k]);
+        return list('MULTICOMPONENTITEMLIST', `<NATUREOFITEM>Component</NATUREOFITEM>${tag('STOCKITEMNAME', c.name)}<ACTUALQTY>${m.data[`q${k.slice(1)}`]} ${esc(c.unit)}</ACTUALQTY>`);
+      }).join('');
+      return list('MULTICOMPONENTLIST', `${tag('COMPONENTLISTNAME', m.name.replace(` · ${i.name}`, ''))}<COMPONENTBASICQTY>${m.data.qty || 1} ${esc(i.unit)}</COMPONENTBASICQTY>${parts}`);
+    }).join('');
+    return `${standard('STANDARDPRICELIST', i.salePrice)}${standard('STANDARDCOSTLIST', i.purchasePrice)}${prices}${boms}`;
+  };
+  const centre = (name, more) => master('COSTCENTRE', name, more);
   const units = [...new Set(items.map((i) => i.unit))];
   const unused = (kind, names) => [...new Set([...of(kind).map((m) => m.name), ...names.filter(Boolean)])];
   const rows = [
     ...of('group').map((g) => master('GROUP', g.name, tag('PARENT', OUT_GROUPS[g.data.under] || g.data.under))),
-    ...ledgers.map((l) => master('LEDGER', l.name, `${tag('PARENT', OUT_GROUPS[l.group] || l.group)}<OPENINGBALANCE>${amount(l.opening)}</OPENINGBALANCE>${tag('PARTYGSTIN', l.gstin)}${l.address ? list('ADDRESS', tag('ADDRESS', l.address)) : ''}`)),
+    ...ledgers.map((l) => master('LEDGER', l.name, `${tag('PARENT', OUT_GROUPS[l.group] || l.group)}<OPENINGBALANCE>${amount(l.opening)}</OPENINGBALANCE>${tag('PARTYGSTIN', l.gstin)}${l.address ? list('ADDRESS', tag('ADDRESS', l.address)) : ''}${ledgerMore(l)}`)),
     ...units.map((u) => master('UNIT', u, '<ISSIMPLEUNIT>Yes</ISSIMPLEUNIT>')),
     ...unused('stockgroup', items.map((i) => i.stockGroup)).map((n) => master('STOCKGROUP', n, tag('PARENT', of('stockgroup').find((m) => m.name === n)?.data.under))),
     ...unused('godown', items.flatMap((i) => [i.godown, ...(i.openingLots ?? []).map((l) => l.godown)])).map((n) => master('GODOWN', n, tag('PARENT', of('godown').find((m) => m.name === n)?.data.under))),
     ...items.map((i) => {
       const lots = (i.openingLots ?? []).map((l) => list('BATCHALLOCATIONS', `${tag('GODOWNNAME', l.godown || 'Main Location')}${tag('BATCHNAME', l.batch || 'Primary Batch')}<OPENINGBALANCE>${l.qty} ${esc(i.unit)}</OPENINGBALANCE>`)).join('');
       const gst = i.gst || i.hsn ? list('GSTDETAILS', `${tag('HSNCODE', i.hsn)}${list('STATEWISEDETAILS', list('RATEDETAILS', `<GSTRATEDUTYHEAD>IGST</GSTRATEDUTYHEAD><GSTRATE>${i.gst}</GSTRATE>`))}`) : '';
-      return master('STOCKITEM', i.name, `${tag('PARENT', i.stockGroup)}${tag('BASEUNITS', i.unit)}<OPENINGBALANCE>${i.openingQty} ${esc(i.unit)}</OPENINGBALANCE><OPENINGRATE>${fixed(i.openingRate)}/${esc(i.unit)}</OPENINGRATE><OPENINGVALUE>${amount(Math.round(i.openingQty * i.openingRate))}</OPENINGVALUE>${gst}${lots}`);
+      return master('STOCKITEM', i.name, `${tag('PARENT', i.stockGroup)}${tag('BASEUNITS', i.unit)}<OPENINGBALANCE>${i.openingQty} ${esc(i.unit)}</OPENINGBALANCE><OPENINGRATE>${fixed(i.openingRate)}/${esc(i.unit)}</OPENINGRATE><OPENINGVALUE>${amount(Math.round(i.openingQty * i.openingRate))}</OPENINGVALUE>${gst}${lots}${itemMore(i)}`);
     }),
-    ...vouchers.filter((v) => v.entries.length || v.doc).map((v) => msg(`<VOUCHER VCHTYPE="${esc(v.type)}" ACTION="Create"><DATE>${v.date.replaceAll('-', '')}</DATE>${tag('VOUCHERTYPENAME', v.type)}${tag('VOUCHERNUMBER', numberOf(v))}${tag('NARRATION', v.narration)}${v.meta?.optional ? '<ISOPTIONAL>Yes</ISOPTIONAL>' : ''}${v.meta?.postDated ? '<ISPOSTDATED>Yes</ISPOSTDATED>' : ''}${body(v)}</VOUCHER>`)),
+    ...of('costcategory').map((c) => master('COSTCATEGORY', c.name, '')),
+    ...[...new Set([...of('costcentre').map((c) => c.name), ...vouchers.flatMap((v) => [v.meta?.costCentre, ...(v.meta?.costs ?? []).map((c) => c.centre)]).filter(Boolean)])]
+      .map((n) => centre(n, tag('CATEGORY', of('costcentre').find((c) => c.name === n)?.data.category || CATEGORY))),
+    ...of('employee').map((e) => centre(e.name, `<CATEGORY>${CATEGORY}</CATEGORY><FORPAYROLL>Yes</FORPAYROLL><ISEMPLOYEEGROUP>No</ISEMPLOYEEGROUP>${tag('MAILINGNAME', e.data.code)}${tag('DESIGNATION', e.data.designation)}${tag('DATEOFJOIN', day(e.data.joined))}${tag('PANNUMBER', e.data.pan)}${tag('UANNUMBER', e.data.uan)}${tag('BANKACCOUNTNUMBER', e.data.bank)}`)),
+    ...of('vouchertype').map((t) => master('VOUCHERTYPE', t.name, tag('PARENT', t.data.parent))),
+    ...voucherRows,
   ];
   return `<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME></REQUESTDESC><REQUESTDATA>\n${rows.join('\n')}\n</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>\n`;
 }

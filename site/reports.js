@@ -150,7 +150,8 @@ export function moreReports(ui, masters) {
       const allocated = new Set((v.meta?.bills ?? []).map((b) => b.ledgerId));
       for (const e of [...(v.meta?.bills ?? []), ...v.entries.filter((x) => !allocated.has(x.ledgerId))]) {
         const l = ledger(e.ledgerId);
-        if (!['Sundry Debtors', 'Sundry Creditors'].includes(l?.group)) continue;
+        // Bill-by-bill is on for parties unless switched off in the ledger, and off elsewhere unless switched on.
+        if (!l || !(extra('ledgerx', l.id).billWise ?? ['Sundry Debtors', 'Sundry Creditors'].includes(l.group))) continue;
         const ref = e.ref || (!v.meta?.bills && v.meta?.billRef) || v.invoice?.ref || (v.invoice ? `${v.type} #${numberOf(v)}` : 'On Account');
         const key = `${l.id}\u0000${ref}`;
         const row = map.get(key) ?? { l, ref, date: v.date, amount: 0 };

@@ -2,7 +2,7 @@
  * Items, GST invoices, stock / GST / outstanding reports and settings.
  * UI helpers come from app.js; all user text goes into the page through h().
  */
-import { INVOICE_KINDS, computeInvoice, formatMoney, gstSummary, numberOf, outstanding, priceFor, stockSummary, toPaise, DOC_TYPES, VOUCHER_TYPES } from './books.js';
+import { INVOICE_KINDS, computeInvoice, formatMoney, gstSummary, numberOf, outstanding, priceFor, stateCodeOf, stockSummary, toPaise, DOC_TYPES, VOUCHER_TYPES } from './books.js';
 import { language, setLanguage } from './lang.js';
 import qrcode from './qrcode.js';
 import { drawInvoice, jpegPdf, sharePdf } from './pdf.js';
@@ -28,7 +28,7 @@ export function businessViews(ui) {
     const info = state.masters.find((m) => m.kind === 'ledgerx' && m.name === inv.party.id)?.data ?? {};
     const label = `${INVOICE_KINDS[inv.kind].label} ${numberOf(v)}`;
     const body = encodeURIComponent(`${state.company}\n${label}, ${showDate(v.date)}\n${inv.party.name}\nTotal: ${rupees(inv.total)}`);
-    const digits = String(info.phone ?? '').replace(/\D/g, '').replace(/^0+/, '');
+    const digits = String(info.whatsapp || info.phone || '').replace(/\D/g, '').replace(/^0+/, '');
     const phone = digits.length === 10 ? `91${digits}` : digits;
     return [
       h('button', { class: 'btn small', onclick: () => pdfShare(v) }, 'PDF bhejein'),
@@ -127,16 +127,30 @@ export function businessViews(ui) {
     return value;
   };
 
-  function itemDialog(item) {
-    const dialog = h('dialog', { onclose: () => dialog.remove() });
+  function itemDialog(item, { onSaved } = {}) {
+    const dialog = h('dialog', { class: 'master', onclose: () => dialog.remove() });
     const input = (label, name, value, extra = {}) => field(label, { name, value: value ?? '', ...extra });
+    const pick = (label, name, value, kind, options) => ui.masters.labelled(label, ui.masters.select({ name, value: value ?? '', 'data-create': kind }, options));
+    const under = (kind) => [['', 'Primary'], ...ui.masters.of(kind).map((m) => [m.name, m.name])];
+    const units = [...new Set([item?.unit ?? 'Nos', 'Nos', ...ui.masters.of('unit').map((m) => m.name)])].map((u) => [u, u]);
+    const section = (title, ...children) => h('fieldset', {}, h('legend', {}, title), children);
+    const saved = item ? ui.masters.of('bom').find((m) => m.data.itemId === item.id) : null;
+    const bom = ui.masters.bomModel(saved, item?.name);
+    // Quantity × rate = value; typing the value works the rate out.
+    const sync = (e) => {
+      const f = e.target.form.elements;
+      const qty = Number(f.openingQty.value || 0);
+      if (e.target.name !== 'openingValue') f.openingValue.value = (qty * Number(f.openingRate.value || 0)).toFixed(2);
+      else if (qty > 0) f.openingRate.value = (Number(f.openingValue.value || 0) / qty).toFixed(2);
+    };
     dialog.append(
-      h('h3', {}, item ? 'Item badlein' : 'Naya item'),
+      h('h3', {}, item ? 'Stock Item Alteration' : 'Stock Item Creation'),
       apiForm(
         {},
-        'Save',
+        'Accept',
         async (v) => {
-          await api(item ? 'PUT' : 'POST', item ? `items/${item.id}` : 'items', {
+          ui.masters.bomData(bom, item?.id ?? ''); // a wrong BOM row stops the save before anything is written
+          const made = await api(item ? 'PUT' : 'POST', item ? `items/${item.id}` : 'items', {
             name: v.name,
             unit: v.unit,
             hsn: v.hsn,
@@ -148,26 +162,35 @@ export function businessViews(ui) {
             openingRate: money(v.openingRate, 'Opening rate'),
             reorder: number(v.reorder, 'Kam stock alert'),
             stockGroup: v.stockGroup,
+            stockCategory: v.stockCategory,
             godown: v.godown,
             barcode: v.barcode,
             // Godown / batch split of the opening stock stays while its total is unchanged.
             openingLots: item && Number(v.openingQty) === item.openingQty ? item.openingLots : undefined,
           });
+          const id = item?.id ?? made.id;
+          const parts = ui.masters.bomData(bom, id);
+          if (parts) await api(saved ? 'PUT' : 'POST', saved ? `masters/${saved.id}` : 'masters', { kind: 'bom', name: `${bom.name.trim() || 'Standard'} · ${v.name.trim()}`, data: parts.data });
+          else if (saved && state.user.role === 'owner') await api('DELETE', `masters/${saved.id}`);
           await loadBooks();
           dialog.close();
-          toast('Item save ho gaya.');
+          toast('Stock item save ho gaya.');
           render();
+          onSaved?.(id, v.name.trim());
         },
-        input('Naam', 'name', item?.name, { required: true, maxlength: 200 }),
-        h('div', { class: 'row' }, input('Unit', 'unit', item?.unit ?? 'Nos', { maxlength: 20 }), input('HSN / SAC', 'hsn', item?.hsn, { maxlength: 8 })),
-        input('GST %', 'gst', item?.gst ?? 18, { inputmode: 'decimal' }),
-        input('Cess %', 'cessRate', item?.cessRate || '', { inputmode: 'decimal' }),
-        h('div', { class: 'row' }, input('Sale rate', 'salePrice', plain(item?.salePrice)), input('Purchase rate', 'purchasePrice', plain(item?.purchasePrice))),
-        h('div', { class: 'row' }, input('Opening qty', 'openingQty', item?.openingQty), input('Opening rate (cost)', 'openingRate', plain(item?.openingRate))),
-        input('Kam stock alert (qty)', 'reorder', item?.reorder),
-        selectField('Stock group', { name: 'stockGroup', value: item?.stockGroup ?? '' }, ui.masters.names('stockgroup').map(([v, l]) => option(v, l))),
-        selectField('Opening stock ka godown', { name: 'godown', value: item?.godown ?? '' }, ui.masters.names('godown').map(([v, l]) => option(v, l))),
-        input('Barcode', 'barcode', item?.barcode, { maxlength: 40 }),
+        input('Name', 'name', item?.name, { required: true, maxlength: 200 }),
+        h('div', { class: 'row' }, pick('Under (stock group)', 'stockGroup', item?.stockGroup, 'stockgroup', under('stockgroup')), pick('Category', 'stockCategory', item?.stockCategory, 'stockcategory', under('stockcategory')),
+          pick('Units', 'unit', item?.unit ?? 'Nos', 'unit', units)),
+        section('Statutory details (GST)',
+          h('div', { class: 'row' }, input('HSN / SAC', 'hsn', item?.hsn, { maxlength: 8 }), input('GST rate %', 'gst', item?.gst ?? 18, { inputmode: 'decimal' }), input('Cess %', 'cessRate', item?.cessRate || '', { inputmode: 'decimal' }))),
+        section('Standard rates',
+          h('div', { class: 'row' }, input('Selling price', 'salePrice', plain(item?.salePrice), { inputmode: 'decimal' }), input('Standard cost (purchase rate)', 'purchasePrice', plain(item?.purchasePrice), { inputmode: 'decimal' }))),
+        section('Opening balance',
+          h('div', { class: 'row' }, input('Quantity', 'openingQty', item?.openingQty, { inputmode: 'decimal', oninput: sync }), input('Rate', 'openingRate', plain(item?.openingRate), { inputmode: 'decimal', oninput: sync }),
+            input('Value', 'openingValue', plain(Math.round((item?.openingQty ?? 0) * (item?.openingRate ?? 0))), { inputmode: 'decimal', oninput: sync })),
+          h('div', { class: 'row' }, pick('Godown / Location', 'godown', item?.godown, 'godown', ui.masters.names('godown')), input('Reorder level (qty)', 'reorder', item?.reorder, { inputmode: 'decimal' }),
+            input('Barcode', 'barcode', item?.barcode, { maxlength: 40 }))),
+        section('Bill of Materials (BOM) — is item ko banane me kya lagta hai', ui.masters.bomEditor(bom, () => item?.id ?? '')),
       ),
       h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Cancel'),
     );
@@ -209,8 +232,12 @@ export function businessViews(ui) {
   /* ── invoice entry ─────────────────────────────────────── */
 
   const blankLine = () => ({ itemId: '', qty: '1', billed: '', rate: '', disc: '', gst: 0, cessRate: '', godown: '', batch: '', expiry: '' });
-  const stateCode = (gstin) => (gstin || '').slice(0, 2);
-  const isInterstate = (partyGstin) => Boolean(partyGstin && state.profile.gstin) && stateCode(partyGstin) !== stateCode(state.profile.gstin);
+  /** Different GST state codes (from the GSTIN, else the state in the master) mean IGST. */
+  const isInterstate = (party) => {
+    const own = stateCodeOf(state.profile.gstin, ui.info().state);
+    const other = stateCodeOf(party?.gstin, ui.masters.extra('ledgerx', party?.id).state);
+    return Boolean(own && other) && own !== other;
+  };
 
   const parsedLines = () =>
     draft.lines
@@ -298,6 +325,7 @@ export function businessViews(ui) {
           h(
             'select',
             {
+              'data-create': 'item',
               value: line.itemId,
               onchange: (e) => {
                 const item = state.items.find((i) => i.id === e.target.value);
@@ -372,10 +400,11 @@ export function businessViews(ui) {
         'Party (customer / supplier / cash)',
         {
           required: true,
+          'data-create': 'ledger',
           value: draft.partyId,
           onchange: (e) => {
             draft.partyId = e.target.value;
-            draft.interstate = isInterstate(state.ledgers.find((l) => l.id === draft.partyId)?.gstin);
+            draft.interstate = isInterstate(state.ledgers.find((l) => l.id === draft.partyId));
             render();
           },
         },
@@ -689,7 +718,7 @@ export function businessViews(ui) {
       selectField('Format', { name: 'format', value: data.format ?? 'normal' }, [option('normal', 'Normal'), option('compact', 'Chhota (kam jagah)')]));
   }
 
-  function viewSettings() {
+  function viewSettings(section) {
     const owner = state.user.role === 'owner';
     const p = state.profile;
     const backup = () =>
@@ -701,9 +730,15 @@ export function businessViews(ui) {
       toast('Save ho gaya.');
       render();
     });
+    const show = (key) => !section || section === key;
+    const TABS = [['features', 'F11: Company Features'], ['config', 'F12: Configuration'], ['users', 'Users & Passwords']].filter(([key]) => owner || key === 'config');
     return [
-      selectField('Bhasha / Language', { value: language(), onchange: (e) => setLanguage(e.target.value) }, [option('hinglish', 'Hinglish'), option('hi', 'हिन्दी')]),
-      owner && [
+      h('h2', { class: 'screen' }, TABS.find(([key]) => key === section)?.[1] ?? 'Company Features / Configuration'),
+      h('div', { class: 'tabs' }, TABS.map(([key, label]) => h('a', { class: `tab${key === section ? ' active' : ''}`, href: `#settings/${key}` }, label))),
+      !owner && section && section !== 'config' && h('p', {}, 'Ye setting sirf Owner badal sakta hai.'),
+      show('config') && selectField('Bhasha / Language', { value: language(), onchange: (e) => setLanguage(e.target.value) }, [option('hinglish', 'Hinglish'), option('hi', 'हिन्दी')]),
+      owner && show('features') && [
+        h('p', {}, h('a', { class: 'btn', href: '#company' }, 'Company: Financial Year, State, Backup / Restore')),
         selectField('GST composition scheme', { value: String(setup?.data.composition ?? 0), onchange: scheme }, [option('0', 'Nahi (regular)'), option('1', '1% trader / manufacturer'), option('5', '5% restaurant'), option('6', '6% service')]),
         h('h2', {}, 'Company'),
         apiForm(
@@ -723,9 +758,9 @@ export function businessViews(ui) {
         h('h2', {}, 'Bill ka print'),
         printCard(),
         h('p', {}, h('a', { class: 'btn', href: '#masters/numbering' }, 'Voucher numbering (prefix / suffix)')),
-        h('h2', {}, 'Users (multi-user)'),
-        usersCard(),
       ],
+      owner && show('users') && [h('h2', {}, 'Users (multi-user)'), usersCard()],
+      show('config') && [
       h('h2', {}, 'Password badlein'),
       apiForm(
         { class: 'card' },
@@ -741,6 +776,7 @@ export function businessViews(ui) {
       h('h2', {}, 'Backup'),
       h('button', { class: 'btn', onclick: backup }, 'Poora data download karein (JSON)'),
       owner && selectField('Apne aap backup (is device par, app kholne par)', { value: localStorage.getItem('autoBackup') || '', onchange: (e) => { localStorage.setItem('autoBackup', e.target.value); toast('Save ho gaya.'); } }, [option('', 'Band'), option('1', 'Roz'), option('7', 'Har hafte')]),
+      ],
     ];
   }
 
@@ -767,6 +803,10 @@ export function businessViews(ui) {
     leave([name, mode]) {
       if (draft?.id && !(name === 'invoice' && mode === 'edit')) draft = null;
       if (name !== 'settings') members = null;
+    },
+    /** F2 on an unsaved bill moves its date. */
+    setDate(date) {
+      if (draft && !draft.id) draft.date = date;
     },
     reset() {
       draft = null;

@@ -68,6 +68,16 @@ async function loadManifest() {
   if (!res.ok) throw new Error(`manifest ${res.status}`);
   manifest = await res.json();
 
+  // Builds leave the installer out unless WITH_INSTALLER=1, to keep deploys small and fast.
+  if (manifest.excluded) {
+    manifest = null;
+    ui.btn.disabled = true;
+    ui.btnLabel.textContent = 'Installer is deployment me nahi hai';
+    ui.btnSub.textContent = 'Official: tallysolutions.com/download';
+    setStatus('Is deployment me installer shamil nahi hai. Official site se download karein: https://tallysolutions.com/download/', 'bad');
+    return;
+  }
+
   ui.fileName.textContent = manifest.fileName;
   ui.factVersion.textContent = manifest.version;
   ui.factRelease.textContent = manifest.releaseLine;

@@ -3,20 +3,28 @@
  * All user text goes into the page through h(), never through innerHTML.
  */
 import {
-  GROUPS,
   DOC_TYPES,
   NON_BOOK_TYPES,
+  REGISTRATION_TYPES,
+  STATES,
   VOUCHER_TYPES,
   amountInWords,
   balanceSheet,
   balances,
+  financialYear,
   formatDrCr,
   formatMoney,
+  groupLabel,
+  groupList,
+  ledgerGroup,
   numberOf,
   profitAndLoss,
+  rootGroup,
   toPaise,
   trialBalance,
 } from './books.js';
+import { dialogKit } from './dialogs.js';
+import { masterHub } from './hub.js';
 import { billBase, tdsDue } from './more-logic.js';
 import { businessViews } from './business.js';
 import { classicShell } from './classic.js';
@@ -41,6 +49,9 @@ const state = {
   companyId: '',
   profile: {},
   draft: null,
+  dirty: false, // something typed on the screen and not saved yet
+  workDate: '', // F2; empty = today
+  period: null, // Alt+F2; null = the financial year of the work date
   filters: { from: '', to: '', type: '' },
 };
 
@@ -65,11 +76,12 @@ const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
-/** Start of the Indian financial year (1 April) that contains today. */
-const fyStart = () => {
-  const [year, month] = today().split('-').map(Number);
-  return `${month >= 4 ? year : year - 1}-04-01`;
-};
+/** Company set-up: financial year start, books start, state. */
+const info = () => state.masters.find((m) => m.kind === 'companyinfo')?.data ?? {};
+const workDate = () => state.workDate || today();
+/** The period on screen: the one chosen with Alt+F2, else the financial year of the work date. */
+const period = () => state.period ?? financialYear(workDate(), info().fyFrom);
+const fyStart = () => period().from;
 const showDate = (iso) => iso.split('-').reverse().join('-');
 const rupees = (paise) => `₹ ${formatMoney(paise)}`;
 const ledgerById = (id) => state.ledgers.find((l) => l.id === id);
@@ -137,10 +149,11 @@ async function loadBooks() {
   state.profile = data.profile;
   // Entry and sales users see the staff screen; the server limits what they can save.
   document.body.dataset.role = ['entry', 'sales'].includes(state.user.role) ? 'staff' : state.user.role;
+  state.dirty = false;
 }
 
 function signedOut() {
-  Object.assign(state, { user: null, ledgers: [], vouchers: [], items: [], profile: {}, draft: null });
+  Object.assign(state, { user: null, ledgers: [], vouchers: [], items: [], masters: [], companies: [], profile: {}, draft: null, dirty: false, workDate: '', period: null });
   biz.reset();
   extras.reset();
   masters.reset();
@@ -303,22 +316,7 @@ const voucherHeaders = [col('Tarikh'), col('Voucher'), col('Particulars'), num('
 
 /* ── home ────────────────────────────────────────────────── */
 
-function figures() {
-  if (['reports/bs', 'reports/pl'].some((k) => hidden().includes(k))) return [];
-  const from = state.vouchers.some((v) => v.date < fyStart()) ? fyStart() : '';
-  const bal = balances(state.ledgers, state.vouchers);
-  const groupTotal = (...groups) =>
-    state.ledgers.filter((l) => groups.includes(l.group)).reduce((t, l) => t + bal.get(l.id).closing, 0);
-  const { netProfit } = profitAndLoss(state.ledgers, state.vouchers, { from }, state.items);
-  return [
-    ['Cash + Bank', formatDrCr(groupTotal('Cash-in-Hand', 'Bank Accounts'))],
-    [netProfit < 0 ? 'Net Loss' : 'Net Profit', rupees(Math.abs(netProfit))],
-    ['Lene hain (Debtors)', formatDrCr(groupTotal('Sundry Debtors'))],
-    ['Dene hain (Creditors)', formatDrCr(groupTotal('Sundry Creditors'))],
-  ];
-}
-
-const viewHome = () => [classic.gateway(logout)];
+const viewHome = () => [classic.gateway()];
 
 /** Screens and voucher types the owner has closed for this user. */
 const hidden = () => state.user?.rights?.views ?? [];
@@ -362,7 +360,7 @@ const HINTS = {
 
 const SHORTCUTS = { F4: 'Contra', F5: 'Payment', F6: 'Receipt', F7: 'Journal', F8: 'Sales', F9: 'Purchase' };
 
-function freshDraft(type, date = today()) {
+function freshDraft(type, date = workDate()) {
   const first = (group) => state.ledgers.find((l) => l.group === group)?.id ?? '';
   const cash = first('Cash-in-Hand');
   const [dr, cr] = {
@@ -477,7 +475,7 @@ function viewVoucher(id) {
         h('option', { value: 'Dr' }, 'Dr'),
         h('option', { value: 'Cr' }, 'Cr'),
       ),
-      h('select', { class: 'ledger', 'aria-label': `Line ${index + 1} ledger`, value: line.ledgerId, onchange: (e) => (line.ledgerId = e.target.value) }, options()),
+      h('select', { class: 'ledger', 'aria-label': `Line ${index + 1} ledger`, 'data-create': 'ledger', value: line.ledgerId, onchange: (e) => (line.ledgerId = e.target.value) }, options()),
       amount,
       h(
         'button',
@@ -718,11 +716,39 @@ const printButton = () => h('button', { class: 'btn small', onclick: () => windo
 
 /* ── ledgers ─────────────────────────────────────────────── */
 
-function ledgerDialog(ledger) {
+function ledgerDialog(ledger, { onSaved, group } = {}) {
   const opening = ledger?.opening ?? 0;
-  const save = h('button', { class: 'btn primary', type: 'submit' }, 'Save');
+  const x = ledger ? masters.extra('ledgerx', ledger.id) : {};
+  const save = h('button', { class: 'btn primary', type: 'submit' }, 'Accept');
   const error = h('p', { class: 'error', role: 'alert' });
-  const dialog = h('dialog', { onclose: () => dialog.remove() });
+  const dialog = h('dialog', { class: 'master', onclose: () => dialog.remove() });
+  const isParty = (name) => ['Sundry Debtors', 'Sundry Creditors'].includes(rootGroup(name, state.masters));
+  const isBank = (name) => ['Bank Accounts', 'Bank OD A/c'].includes(rootGroup(name, state.masters));
+  const current = ledger ? ledgerGroup(ledger, state.masters) : group ?? 'Sundry Debtors';
+  const input = (label, name, value, more = {}) => field(label, { name, value: value ?? '', ...more });
+  const choose = (label, name, value, options, create) => masters.labelled(label, masters.select({ name, value: value ?? '', 'data-create': create }, options));
+  const section = (title, ...children) => h('fieldset', {}, h('legend', {}, title), children);
+  const money = (paise) => (paise ? (paise / 100).toFixed(2) : '');
+
+  const billWise = h('input', { type: 'checkbox', name: 'billWise', checked: x.billWise ?? isParty(current) });
+  const credit = section('Bill-wise & credit',
+    h('label', { class: 'check' }, billWise, 'Maintain balances bill-by-bill'),
+    h('div', { class: 'row' }, input('Default credit period (din)', 'creditDays', x.creditDays || '', { inputmode: 'numeric' }), input('Credit limit (₹)', 'creditLimit', money(x.creditLimit), { inputmode: 'decimal' }),
+      input('Interest % saalana', 'interest', x.interest || '', { inputmode: 'decimal' })));
+  const bank = section('Bank details',
+    h('div', { class: 'row' }, input('Bank name', 'bank', x.bank, { maxlength: 120 }), input('A/c no.', 'account', x.account, { maxlength: 40 }), input('IFSC', 'ifsc', x.ifsc, { maxlength: 15 })));
+  const levels = [...new Set(masters.of('pricelist').map((p) => p.data.level))].map((l) => [l, l]);
+  const groupSelect = masters.select({
+    name: 'group', value: current, 'data-create': 'group',
+    onchange: (e) => {
+      if (!ledger) billWise.checked = isParty(e.target.value);
+      show();
+    },
+  }, groupList(state.masters).map((g) => [g.name, g.parent ? `${g.label}  ‹ ${groupLabel(g.parent)}` : g.label]));
+  const show = () => {
+    credit.hidden = !isParty(groupSelect.value) && !x.billWise;
+    bank.hidden = !isParty(groupSelect.value) && !isBank(groupSelect.value);
+  };
 
   const form = h(
     'form',
@@ -730,59 +756,105 @@ function ledgerDialog(ledger) {
       onsubmit: async (event) => {
         event.preventDefault();
         const data = new FormData(form);
-        const amount = toPaise(data.get('opening') || '0');
-        if (amount === null) {
-          error.textContent = 'Opening balance me sirf number daalein.';
-          return;
-        }
+        const get = (key) => String(data.get(key) ?? '').trim();
+        const amount = toPaise(get('opening') || '0');
+        const limit = toPaise(get('creditLimit') || '0');
+        const [days, interest] = [Number(get('creditDays') || 0), Number(get('interest') || 0)];
+        if (amount === null) return (error.textContent = 'Opening balance me sirf number daalein.');
+        if (limit === null) return (error.textContent = 'Credit limit me sirf number daalein.');
+        if (!(days >= 0) || !(interest >= 0)) return (error.textContent = 'Credit period aur interest me sahi number daalein.');
         const body = {
-          name: data.get('name'),
-          group: data.get('group'),
-          opening: data.get('side') === 'Cr' ? -amount || 0 : amount,
-          gstin: data.get('gstin'),
-          address: data.get('address'),
+          name: get('name'),
+          group: get('group'),
+          opening: get('side') === 'Cr' ? -amount || 0 : amount,
+          gstin: get('gstin'),
+          address: get('address'),
+          details: {
+            state: get('state'), country: get('country'), regType: get('regType'), phone: get('phone'), whatsapp: get('whatsapp'), email: get('email'), pan: get('pan').toUpperCase(), contact: get('contact'),
+            billWise: data.has('billWise'), creditDays: days, creditLimit: limit, interest, bank: get('bank'), account: get('account'), ifsc: get('ifsc').toUpperCase(),
+            tdsNature: get('tdsNature'), priceLevel: get('priceLevel'),
+          },
         };
         save.disabled = true;
+        error.textContent = '';
         try {
-          await api(ledger ? 'PUT' : 'POST', ledger ? `ledgers/${ledger.id}` : 'ledgers', body);
+          const made = await api(ledger ? 'PUT' : 'POST', ledger ? `ledgers/${ledger.id}` : 'ledgers', body);
           await loadBooks();
           dialog.close();
           toast('Ledger save ho gaya.');
           render();
+          onSaved?.(ledger?.id ?? made.id, body.name);
         } catch (err) {
           error.textContent = err.message;
           save.disabled = false;
         }
       },
     },
-    h('h3', {}, ledger ? 'Ledger badlein' : 'Naya ledger'),
-    field('Naam', { name: 'name', required: true, maxlength: 80, value: ledger?.name ?? '' }),
-    h(
-      'label',
-      { class: 'field' },
-      h('span', {}, 'Group'),
-      h('select', { name: 'group', value: ledger?.group ?? 'Sundry Debtors' }, Object.keys(GROUPS).map((g) => h('option', { value: g }, g))),
-    ),
-    h(
-      'div',
-      { class: 'row' },
-      field('Opening balance', { name: 'opening', inputmode: 'decimal', value: opening ? (Math.abs(opening) / 100).toFixed(2) : '' }),
-      h(
-        'label',
-        { class: 'field' },
-        h('span', {}, 'Dr / Cr'),
-        h('select', { name: 'side', value: opening < 0 ? 'Cr' : 'Dr' }, h('option', { value: 'Dr' }, 'Dr'), h('option', { value: 'Cr' }, 'Cr')),
-      ),
-    ),
-    field('GSTIN (party ho to)', { name: 'gstin', maxlength: 15, value: ledger?.gstin ?? '' }),
-    field('Address', { name: 'address', maxlength: 300, value: ledger?.address ?? '' }),
+    h('h3', {}, ledger ? 'Ledger Alteration' : 'Ledger Creation'),
+    h('div', { class: 'row' }, input('Name', 'name', ledger?.name, { required: true, maxlength: 200 }), masters.labelled('Under (group)', groupSelect)),
+    h('div', { class: 'row' },
+      input('Opening balance (₹)', 'opening', opening ? (Math.abs(opening) / 100).toFixed(2) : '', { inputmode: 'decimal' }),
+      choose('Dr / Cr', 'side', opening < 0 ? 'Cr' : 'Dr', [['Dr', 'Dr'], ['Cr', 'Cr']])),
+    credit,
+    section('Mailing details',
+      input('Address', 'address', ledger?.address, { maxlength: 300 }),
+      h('div', { class: 'row' }, choose('State', 'state', x.state, [['', '—'], ...STATES.map(([n]) => [n, n])]), input('Country', 'country', x.country ?? 'India', { maxlength: 60 })),
+      h('div', { class: 'row' }, input('Phone / Mobile', 'phone', x.phone, { maxlength: 30, inputmode: 'tel' }), input('WhatsApp no.', 'whatsapp', x.whatsapp, { maxlength: 30, inputmode: 'tel' })),
+      h('div', { class: 'row' }, input('Contact person', 'contact', x.contact, { maxlength: 80 }), input('E-mail', 'email', x.email, { maxlength: 120, type: 'email' }))),
+    section('Tax registration',
+      h('div', { class: 'row' }, choose('Registration type', 'regType', x.regType, [['', '—'], ...REGISTRATION_TYPES.map((t) => [t, t])]), input('GSTIN/UIN', 'gstin', ledger?.gstin, { maxlength: 15 }), input('PAN / IT no.', 'pan', x.pan, { maxlength: 10 })),
+      h('div', { class: 'row' }, choose('TDS nature of payment', 'tdsNature', x.tdsNature, masters.names('tdsnature')), choose('Price level', 'priceLevel', x.priceLevel, [['', '—'], ...levels]))),
+    bank,
     error,
     h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Cancel')),
   );
+  show();
 
   dialog.append(form);
   document.body.append(dialog);
   dialog.showModal();
+}
+
+/** Alt+C: create the master the field under the cursor picks from, then choose it there. */
+function createHere(target = document.activeElement) {
+  if (state.user.role === 'viewer') return;
+  const kind = target?.dataset?.create;
+  const all = () => [...document.querySelectorAll('.page [data-create]')];
+  const index = target?.closest?.('.page') ? all().indexOf(target) : -1;
+  const onSaved = (value, label) => {
+    const find = () => (target?.isConnected ? target : all()[index]);
+    const field = find();
+    if (!field) return;
+    if (![...field.options].some((o) => o.value === value)) field.append(h('option', { value }, label));
+    field.value = value;
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    find()?.focus();
+  };
+  if (kind === 'ledger') return ledgerDialog(null, { onSaved });
+  if (kind === 'item') return biz.itemDialog(null, { onSaved });
+  if (kind) return masters.editMaster(kind, null, { onSaved });
+  const view = route()[0];
+  if (view === 'voucher') return ledgerDialog();
+  if (['invoice', 'doc', 'items'].includes(view)) return biz.itemDialog();
+  location.hash = '#create';
+}
+
+/** F2: the date new vouchers are entered on. */
+function setDate(date) {
+  state.workDate = date;
+  if (state.draft && !state.draft.id) state.draft.date = date;
+  masters.setDate(date);
+  biz.setDate(date);
+  render();
+  toast(`Current date: ${showDate(date)}`);
+}
+
+/** Alt+F2: the period every report and the Day Book show. */
+function setPeriod(from, to) {
+  if (from > to) return toast('"From" tarikh "To" se pehle honi chahiye.', 'bad');
+  state.period = { from, to };
+  Object.assign(state.filters, { from, to });
+  render();
 }
 
 function viewLedgers() {
@@ -806,9 +878,9 @@ function viewLedgers() {
     );
     return [
       h('a', { href: `#ledger/${ledger.id}` }, ledger.name),
-      ledger.group,
+      groupLabel(ledgerGroup(ledger, state.masters)),
       formatDrCr(bal.get(ledger.id).closing),
-      h('div', { class: 'row end' }, h('button', { class: 'btn small write', onclick: () => ledgerDialog(ledger) }, 'Edit'), h('button', { class: 'btn small write', onclick: () => masters.ledgerDetails(ledger) }, 'Details'), remove),
+      h('div', { class: 'row end' }, h('button', { class: 'btn small write', onclick: () => ledgerDialog(ledger) }, 'Alter'), remove),
     ];
   });
   return [
@@ -885,9 +957,15 @@ const REPORTS = {
 /** Rows gathered under their group, as Tally shows them; open a group to drill down. */
 function groupBlocks(rows, keys, head) {
   const groups = new Map();
+  // A ledger kept under the user's own group is listed under that group.
+  const shown = (r) => {
+    const found = state.ledgers.find((l) => l.name === r.name && l.group === r.group);
+    return groupLabel(found ? ledgerGroup(found, state.masters) : r.group);
+  };
   for (const r of rows) {
-    if (!groups.has(r.group)) groups.set(r.group, []);
-    groups.get(r.group).push(r);
+    const group = shown(r);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(r);
   }
   const link = (name) => {
     const found = state.ledgers.find((l) => l.name === name);
@@ -934,6 +1012,7 @@ function viewReports(kind = 'trial') {
         sideTable('Liabilities', bs.liabilities, 'Total', bs.totalLiabilities),
         sideTable('Assets', bs.assets, 'Total', bs.totalAssets),
       ),
+      h('p', { class: 'result', id: 'difference' }, `Difference: ${rupees(Math.abs(bs.totalLiabilities - bs.totalAssets))}`),
     ];
   } else if (Object.hasOwn(biz.reports, kind)) {
     body = biz.reports[kind]({ from, to });
@@ -942,6 +1021,7 @@ function viewReports(kind = 'trial') {
     body = [
       groupBlocks(tb.rows, ['dr', 'cr'], [col('Ledger'), num('Debit'), num('Credit')]),
       h('p', { class: 'result' }, `Total Debit: ${rupees(tb.totalDr)} · Total Credit: ${rupees(tb.totalCr)}`),
+      h('p', { class: 'result', id: 'difference' }, `Difference: ${rupees(Math.abs(tb.difference))}`),
       tb.difference !== 0 &&
         h('p', { class: 'error' }, `Opening balances me ${rupees(Math.abs(tb.difference))} ka farak hai — ledgers ke opening balance check karein.`),
     ];
@@ -961,16 +1041,21 @@ function viewReports(kind = 'trial') {
 
 /* ── shell + router ──────────────────────────────────────── */
 
-const ui = { state, h, field, table, col, num, rupees, showDate, today, fyStart, toast, api, run, loadBooks, render, ledgerDialog };
+const kit = dialogKit(h);
+// Screens take the work date (F2) as "today", so new entries and reports follow it.
+const ui = { state, h, field, table, col, num, rupees, showDate, today: workDate, workDate, fyStart, toast, api, run, loadBooks, render, ledgerDialog, createHere, kit, info };
 const masters = masterViews(ui);
 const biz = businessViews({ ...ui, masters, amountInWords });
 const tools = toolViews({ ...ui, download: biz.download, switchCompany });
 const extras = extraViews({ ...ui, download: biz.download }, masters);
 const viewMore = moreReports({ ...ui, csvButton: biz.csvButton, download: biz.download }, masters);
+const hub = masterHub({ ...ui, masters, biz, switchCompany, download: biz.download });
 
 function switchCompany(id) {
   localStorage.setItem('company', id);
   state.draft = null;
+  state.period = null;
+  state.filters = { from: '', to: '', type: '' };
   biz.reset();
   masters.reset();
   tools.reset();
@@ -992,6 +1077,10 @@ const VIEWS = {
   invoice: biz.viewInvoice,
   items: biz.viewItems,
   settings: biz.viewSettings,
+  create: () => hub.viewCreate(),
+  alter: (kind) => hub.viewAlter(kind),
+  chart: (tab) => hub.viewChart(tab),
+  company: () => hub.viewCompany(),
   masters: (kind) => masters.viewMasters(kind),
   doc: (mode, value) => masters.viewDoc(mode, value),
   payroll: () => masters.viewPayroll(),
@@ -1012,10 +1101,11 @@ function render() {
   shownHash = location.hash;
 
   const closed = hidden().includes(view) || hidden().includes(`${view}/${param ?? 'trial'}`);
-  root.replaceChildren(...classic.frame(closed ? [h('p', {}, 'Ye screen Owner ne aapke liye band ki hai.')] : VIEWS[view](param, extra), logout));
+  root.replaceChildren(...classic.frame(closed ? [h('p', {}, 'Ye screen Owner ne aapke liye band ki hai.')] : VIEWS[view](param, extra)));
   if (focused >= 0) fields()[focused]?.focus();
   else if (view === 'home') root.querySelector('.menu-item')?.focus();
   else if (view === 'voucher') root.querySelector('.page form input')?.focus();
+  else root.querySelector('.page .menu-item')?.focus();
 }
 
 let shownHash = null;
@@ -1028,10 +1118,17 @@ const logout = () =>
     renderAuth();
   });
 
-const classic = classicShell({ state, h, rupees, showDate, today, fyStart, newVoucher, ledgerDialog, itemDialog: biz.itemDialog, figures });
+const classic = classicShell({ state, h, workDate, period, newVoucher, switchCompany, setDate, setPeriod, createHere, companyDialog: (alter) => hub.companyDialog(alter), logout, kit });
+
+// Anything typed into a screen's form makes Esc ask before leaving.
+document.addEventListener('input', (event) => {
+  if (event.target.closest?.('.page form')) state.dirty = true;
+});
 
 window.addEventListener('hashchange', () => {
   biz.leave(route());
+  state.dirty = false;
+  classic.moved(location.hash);
   // Leaving an edit screen throws away unsaved changes to that old voucher.
   if (state.draft?.id && route()[1] !== state.draft.id) state.draft = null;
   render();
@@ -1048,9 +1145,9 @@ window.addEventListener('keydown', (event) => {
   classic.keys(event);
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   const type = SHORTCUTS[event.key];
-  if (!type || !state.user || state.user.role === 'viewer' || document.querySelector('dialog[open]')) return;
+  if (!type || !state.user || state.user.role === 'viewer' || blockedTypes().includes(type) || document.querySelector('dialog[open]')) return;
   event.preventDefault();
-  if (route()[0] === 'voucher' && state.draft && !state.draft.id) switchType(type);
+  if (location.hash === '#voucher' && state.draft && !state.draft.id) switchType(type);
   else newVoucher(type);
 });
 
@@ -1061,6 +1158,7 @@ async function boot() {
     state.user = me.user;
     if (!state.user) return renderAuth();
     await loadBooks();
+    classic.moved(location.hash);
     render();
     if (!navigator.onLine) toast('Internet nahi hai: pichhla data dikh raha hai, save nahi hoga.', 'bad');
     else biz.autoBackup();

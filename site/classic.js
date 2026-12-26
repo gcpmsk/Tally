@@ -1,47 +1,58 @@
-import { DOC_TYPES } from './books.js';
+import { DOC_TYPES, INVOICE_KINDS, VOUCHER_TYPES } from './books.js';
+import { dialogKeys, topDialog } from './dialogs.js';
 
 // TallyPrime key → position in DOC_TYPES.
 const DOC_KEYS = { 'Ctrl+F8': 0, 'Ctrl+F9': 1, 'Alt+F8': 2, 'Alt+F9': 3, 'Ctrl+F6': 4, 'Ctrl+F5': 5, 'Alt+F7': 10, 'Ctrl+F7': 11 };
+const STOCK_JOURNAL = 10;
+const FIELDS = 'input:not([type=hidden]):not(:disabled), select:not(:disabled)';
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** "2026-04-01" → "1-Apr-26", the way Tally writes dates. */
+export const tallyDate = (iso, long = false) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${d}-${MONTHS[m - 1]}-${long ? y : String(y).slice(2)}`;
+};
+const weekday = (iso) => DAYS[new Date(`${iso}T00:00:00Z`).getUTCDay()];
+
+const TITLES = { home: 'Gateway of Bahi Khata', voucher: 'Accounting Voucher', invoice: 'Item Invoice', doc: 'Inventory Voucher', daybook: 'Day Book', ledgers: 'Ledgers', ledger: 'Ledger Vouchers', reports: 'Reports',
+  items: 'Stock Items', settings: 'Company Features / Configuration', masters: 'Masters', payroll: 'Payroll Voucher', more: 'Display More Reports', tools: 'Utilities', extra: 'POS & Extra Tools',
+  create: 'Master Creation', alter: 'Master Alteration', chart: 'Chart of Accounts', company: 'Select Company' };
 
 /**
- * Classic keyboard-first screen layout (Tally style): top menu, Gateway,
- * right-side function-key bar, Go To, Enter / Esc / Ctrl+A.
+ * The keyboard-first frame, laid out like TallyPrime: top menu, Gateway,
+ * right-side button bar, Go To, and Enter / Esc / Ctrl+A on every screen.
  */
-export function classicShell({ state, h, rupees, showDate, today, fyStart, newVoucher, ledgerDialog, itemDialog, figures }) {
+export function classicShell(app) {
+  const { state, h, workDate, period, newVoucher, switchCompany, setDate, setPeriod, createHere, companyDialog, logout, kit } = app;
+  const { ask, pickList, dateBox } = kit;
   const go = (hash) => () => (location.hash = hash);
   const canWrite = () => state.user.role !== 'viewer';
+  const owner = () => state.user.role === 'owner';
   const view = () => location.hash.slice(1).split('/')[0] || 'home';
+  const blocked = () => state.user?.rights?.types ?? [];
 
   /* [key, label, action, needsWrite] */
   const MENU = [
     ['MASTERS', [
-      ['C', 'Create Ledger', () => ledgerDialog(), true],
-      ['M', 'Create Stock Item', () => itemDialog(), true],
-      ['H', 'Chart of Accounts', go('#masters')],
-      ['L', 'Ledgers', go('#ledgers')],
-      ['O', 'Stock Items', go('#items')],
+      ['C', 'Create', go('#create'), true],
+      ['A', 'Alter', go('#alter'), true],
+      ['H', 'Chart of Accounts', go('#chart')],
     ]],
     ['TRANSACTIONS', [
       ['V', 'Vouchers', () => newVoucher('Payment'), true],
-      ['I', 'Item Invoice', go('#invoice/new/sales'), true],
-      ['E', 'Stock & Order Vouchers', go('#doc/new/0'), true],
-      ['Y', 'Payroll Voucher', go('#payroll'), true],
-      ['A', 'Banking', go('#tools/banking')],
       ['K', 'Day Book', go('#daybook')],
+    ]],
+    ['UTILITIES', [
+      ['N', 'Banking', go('#tools/banking')],
     ]],
     ['REPORTS', [
       ['B', 'Balance Sheet', go('#reports/bs')],
       ['P', 'Profit & Loss A/c', go('#reports/pl')],
-      ['T', 'Trial Balance', go('#reports/trial')],
       ['S', 'Stock Summary', go('#reports/stock')],
-      ['G', 'GST Reports', go('#reports/gst')],
-      ['R', 'Outstandings', go('#reports/outstanding')],
+      ['R', 'Ratio Analysis', go('#more/ratios')],
       ['D', 'Display More Reports', go('#more')],
-    ]],
-    ['UTILITIES', [
-      ['N', 'Company Settings / Users', go('#settings')],
-      ['U', 'Utilities: Import, e-Invoice, Edit Log', go('#tools')],
-      ['X', 'POS, GSTR-2B, PF / Tax, Locked Backup', go('#extra')],
+      ['O', 'Dashboard', go('#more/dashboard')],
     ]],
   ];
   const allowed = ([, , , write]) => !write || canWrite();
@@ -53,23 +64,28 @@ export function classicShell({ state, h, rupees, showDate, today, fyStart, newVo
     return at < 0 ? [label] : [label.slice(0, at), h('b', { class: 'hot' }, label[at]), label.slice(at + 1)];
   }
 
-  function gateway(onQuit) {
-    const year = Number(fyStart().slice(0, 4));
-    const last = state.vouchers.map((v) => v.date).sort().at(-1);
-    const info = (label, value) => h('div', { class: 'info' }, h('span', {}, label), h('strong', {}, value));
+  const quit = async () => { if (await ask('Quit?')) logout(); };
+  const changeDate = () => dateBox('Change Current Date (F2)', [['Current date', workDate()]], setDate);
+  const changePeriod = () => { const p = period(); dateBox('Change Period (Alt+F2)', [['From', p.from], ['To', p.to]], setPeriod); };
+
+  function gateway() {
+    const p = period();
+    const pair = (label, value, action) => h('button', { type: 'button', class: 'info', onclick: action }, h('span', {}, label), h('strong', {}, value));
     return h(
       'div',
       { class: 'gateway' },
       h(
         'section',
-        { class: 'company' },
+        { class: 'company', 'aria-label': 'Company information' },
         h('div', { class: 'info-pair' },
-          info('CURRENT PERIOD', `${showDate(fyStart())} se ${showDate(`${year + 1}-03-31`)}`),
-          info('CURRENT DATE', showDate(today()))),
-        h('div', { class: 'info-pair' },
-          info('NAME OF COMPANY', state.company),
-          info('DATE OF LAST ENTRY', last ? showDate(last) : 'Koi entry nahi')),
-        h('div', { class: 'summary' }, figures().map(([label, value]) => info(label, value))),
+          pair('CURRENT PERIOD', `${tallyDate(p.from)} to ${tallyDate(p.to)}`, changePeriod),
+          pair('CURRENT DATE', `${weekday(workDate())}, ${tallyDate(workDate(), true)}`, changeDate)),
+        h('div', { class: 'company-list' },
+          h('div', { class: 'company-head' }, h('span', {}, 'NAME OF COMPANY'), h('span', {}, 'DATE OF LAST ENTRY')),
+          state.companies.map((c) => h('button', {
+            type: 'button', class: `company-row${c.id === state.companyId ? ' open' : ''}`, title: c.id === state.companyId ? 'Khuli hui company' : 'Is company ko kholein',
+            onclick: () => c.id !== state.companyId && switchCompany(c.id),
+          }, h('span', {}, c.name), h('span', {}, c.lastEntry ? tallyDate(c.lastEntry) : 'No Vouchers Entered')))),
       ),
       h(
         'nav',
@@ -79,133 +95,225 @@ export function classicShell({ state, h, rupees, showDate, today, fyStart, newVo
           h('h3', {}, title),
           items.filter(allowed).map(([key, label, action]) => h('button', { type: 'button', class: 'menu-item', onclick: action }, hot(key, label))),
         ]),
-        h('button', { type: 'button', class: 'menu-item quit', onclick: onQuit }, hot('Q', 'Quit')),
+        h('button', { type: 'button', class: 'menu-item quit', onclick: quit }, hot('Q', 'Quit')),
       ),
     );
   }
 
+  /* ── top menu ──────────────────────────────────────────── */
+
+  const print = () => window.print();
+  const rows = (list) => list.filter((r) => r && (!r[3] || owner())).map(([label, action, hint]) => [label, typeof action === 'string' ? go(action) : action, hint]);
+
   function goTo() {
-    if (document.querySelector('dialog[open]')) return;
-    const dialog = h('dialog', { class: 'goto', onclose: () => dialog.remove() });
-    const list = h('div', { class: 'menu' });
-    const all = [
-      ...commands(),
-      ...state.ledgers.map((l) => ['', `Ledger: ${l.name}`, go(`#ledger/${l.id}`)]),
-    ];
-    const show = (text) =>
-      list.replaceChildren(
-        ...all
-          .filter(([, label]) => label.toLowerCase().includes(text.toLowerCase()))
-          .map(([, label, action]) =>
-            h('button', { type: 'button', class: 'menu-item', onclick: () => (dialog.close(), dialog.remove(), action()) }, label)),
-      );
-    const search = h('input', {
-      placeholder: 'Report ya ledger ka naam…',
-      'aria-label': 'Go To',
-      oninput: (e) => show(e.target.value),
-      onkeydown: (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          list.querySelector('button')?.click();
-        }
-      },
-    });
-    dialog.append(h('h3', {}, 'Go To'), search, list);
-    show('');
-    document.body.append(dialog);
-    dialog.showModal();
+    if (topDialog()) return;
+    pickList('Go To', rows([
+      ['Gateway'],
+      ...commands().map(([, label, action]) => [label, action]),
+      ['Trial Balance', '#reports/trial'], ['GST Reports', '#reports/gst'], ['Outstandings', '#reports/outstanding'], ['Ledgers', '#ledgers'], ['Stock Items', '#items'],
+      ['Select Company', '#company'], ['Company Features (F11)', '#settings/features'], ['Configuration (F12)', '#settings/config'], ['Utilities', '#tools'], ['POS & Extra Tools', '#extra'],
+      ['Ledgers'],
+      ...state.ledgers.map((l) => [l.name, `#ledger/${l.id}`, 'Ledger Vouchers']),
+    ]), { search: 'Report, master ya ledger ka naam…', className: 'goto' });
   }
 
-  function focusDate() {
-    const input = document.querySelector('.page input[type=date]');
-    if (input) input.focus();
-    else location.hash = '#daybook';
+  /** What is on screen, as plain text, for a mail or a chat message. */
+  function share(kind) {
+    const title = `${state.company} — ${document.querySelector('.page h2')?.textContent ?? TITLES[view()]}`;
+    const text = [...document.querySelectorAll('.page tr')].map((tr) => [...tr.children].map((c) => c.textContent.trim()).join('  |  ')).join('\n').slice(0, 1500);
+    if (kind === 'share' && navigator.share) return navigator.share({ title, text: `${title}\n${text}` }).catch(() => {});
+    const body = encodeURIComponent(`${title}\n\n${text}`);
+    window.open(kind === 'whatsapp' ? `https://wa.me/?text=${body}` : `mailto:?subject=${encodeURIComponent(title)}&body=${body}`, '_blank', 'noopener');
   }
 
-  function frame(content, onQuit) {
-    const top = (key, label, action) => h('button', { type: 'button', onclick: action }, h('u', {}, key), `: ${label}`);
-    const side = (key, label, action, write) =>
-      h('button', { type: 'button', class: write ? 'write' : null, onclick: action }, h('u', {}, key), h('span', {}, label));
-    const voucher = (key, type) => side(key, type, () => newVoucher(type), true);
+  function help() {
+    pickList('Help (F1) — keyboard', [
+      ['Everywhere'],
+      ['Enter', () => {}, 'Select / drill down / next field'], ['Esc', () => {}, 'Back (asks before leaving unsaved work)'], ['Ctrl+A', () => {}, 'Accept (save) the screen'],
+      ['Alt+G', goTo, 'Go To: search any report or ledger'], ['Alt+C', () => {}, 'Create a ledger / stock item from the field you are in'],
+      ['F2', changeDate, 'Change current date'], ['Alt+F2', changePeriod, 'Change period'], ['F3', go('#company'), 'Select company'], ['Alt+F1', () => {}, 'Detailed / condensed report'],
+      ['Up / Down', () => {}, 'Move through a menu or a report'],
+      ['Vouchers'],
+      ['F4 Contra · F5 Payment · F6 Receipt · F7 Journal', () => {}], ['F8 Sales · F9 Purchase · F10 Other vouchers', () => {}], ['Alt+F5 Debit Note · Alt+F6 Credit Note · Alt+F7 Stock Journal', () => {}],
+      ['Top menu'],
+      ['Alt+K Company · Alt+Y Data · Alt+Z Exchange', () => {}], ['Alt+O Import · Alt+E Export · Alt+M E-Mail · Alt+P Print', () => {}],
+      ['Note'],
+      ['Kuch browser F11 / F12 / F6 apne paas rakhte hain — tab daayin taraf ka button dabayein.', () => {}],
+      ['Bahi Khata Tally Solutions ka product nahi hai.', () => {}],
+    ], { className: 'help' });
+  }
+
+  const TOP = [
+    ['K', 'Company', () => rows([
+      ['Create', () => companyDialog(false), '', true], ['Alter', () => companyDialog(true), '', true], ['Select', '#company', 'F3'],
+      ['Users & Passwords (Security)', '#settings/users', '', true], ['Features', '#settings/features', 'F11', true], ['Configuration', '#settings/config', 'F12'], ['Edit Log', '#tools/audit', '', true]])],
+    ['Y', 'Data', () => rows([['Backup', '#tools/data'], ['Restore', '#tools/data', '', true], ['Password-locked Backup', '#extra/vault'], ['Split (new financial year)', '#tools/split', '', true]])],
+    ['Z', 'Exchange', () => rows([['e-Invoice', '#tools/einvoice'], ['e-Way Bill', '#tools/eway'], ['GSTR-1 File', '#tools/gstr1'], ['GSTR-2A / 2B Reconciliation', '#extra/gstr2b'], ['Bank Statement Match', '#tools/banking']])],
+    ['G', 'Go To', goTo],
+    ['O', 'Import', () => rows([['Masters & Transactions (Tally XML)', '#tools/data', '', true], ['Excel (CSV): Ledgers, Items, Budgets', '#tools/data'], ['Backup (JSON)', '#tools/data', '', true]])],
+    ['E', 'Export', () => rows([['Current screen (Print / PDF)', print, 'Alt+P'], ['Tally XML / Backup (JSON)', '#tools/data'], ['Excel (CSV) — report ke upar ka button', () => {}]])],
+    ['M', 'E-Mail', () => rows([['E-Mail current screen', () => share('mail')], ['WhatsApp current screen', () => share('whatsapp')], navigator.share && ['Share…', () => share('share')]])],
+    ['P', 'Print', print],
+    ['F1', 'Help', help],
+  ];
+  const openTop = (key) => {
+    if (topDialog()) return;
+    const [, label, action] = TOP.find(([k]) => k === key);
+    if (['G', 'P', 'F1'].includes(key)) return action();
+    pickList(`${key}: ${label}`, action(), { className: 'dropdown' });
+  };
+
+  function otherVouchers() {
+    if (!canWrite()) return;
+    const open = (type) => !blocked().includes(type);
+    pickList('Other Vouchers (F10)', [
+      ['Accounting Vouchers'],
+      ...VOUCHER_TYPES.filter(open).map((t) => [t, () => newVoucher(t)]),
+      ['Item Invoices'],
+      ...Object.entries(INVOICE_KINDS).filter(([, k]) => open(k.type)).map(([key, k]) => [k.label, go(`#invoice/new/${key}`)]),
+      ['Inventory & Order Vouchers'],
+      ...Object.keys(DOC_TYPES).map((t, i) => [t, go(`#doc/new/${i}`), Object.keys(DOC_KEYS).find((k) => DOC_KEYS[k] === i)]).filter(([t]) => open(t)),
+      ['Payroll & POS'],
+      ['Payroll Voucher', go('#payroll')], ['POS Billing', go('#extra/pos')],
+    ], { search: 'Voucher type…' });
+  }
+
+  /* ── frame ─────────────────────────────────────────────── */
+
+  function frame(content) {
+    const top = ([key, label]) => h('button', { type: 'button', onclick: () => openTop(key) }, h('u', {}, key), `: ${label}`);
+    const side = (key, label, action, write, on) =>
+      h('button', { type: 'button', class: `${write ? 'write' : ''}${on ? ' on' : ''}`, onclick: action }, h('u', {}, key), h('span', {}, label));
+    const type = view() === 'voucher' ? state.draft?.type : null;
+    const voucher = (key, name) => !blocked().includes(name) && side(key, name, () => newVoucher(name), true, type === name);
     return [
-      h('header', { class: 'topbar' },
-        h('strong', { class: 'brand' }, 'Bahi Khata'),
-        top('K', 'Company', go('#settings')),
-        top('G', 'Go To', goTo),
-        top('P', 'Print', () => window.print()),
-        top('Q', 'Quit', onQuit)),
+      h('header', { class: 'topbar' }, h('strong', { class: 'brand' }, 'Bahi Khata'), h('nav', { class: 'topmenu', 'aria-label': 'Top menu' }, TOP.map(top))),
       h('div', { class: 'titlebar' },
-        h('span', {}, view() === 'home' ? 'Gateway of Bahi Khata' : h('a', { href: '#home' }, '← Gateway (Esc)')),
-        h('strong', {}, state.company)),
+        h('span', {}, view() === 'home' ? TITLES.home : h('a', { href: '#home' }, TITLES[view()] ?? 'Gateway')),
+        h('strong', {}, state.company),
+        view() === 'home' ? h('span', {}) : h('button', { type: 'button', class: 'close', title: 'Esc: wapas', 'aria-label': 'Back', onclick: back }, '✕')),
       h('div', { class: 'workspace' },
         h('main', { class: 'page' }, content),
         h('aside', { class: 'keys', 'aria-label': 'Function keys' },
-          side('F2', 'Date', focusDate),
-          side('F3', 'Company', go('#settings')),
-          voucher('F4', 'Contra'),
-          voucher('F5', 'Payment'),
-          voucher('F6', 'Receipt'),
-          voucher('F7', 'Journal'),
-          voucher('F8', 'Sales'),
-          voucher('F9', 'Purchase'),
-          side('Alt+F6', 'Credit Note', () => newVoucher('Credit Note'), true),
-          side('Alt+F5', 'Debit Note', () => newVoucher('Debit Note'), true),
-          side('Alt+I', 'Item Invoice', go('#invoice/new/sales'), true),
-          Object.entries(DOC_KEYS).map(([key, index]) => side(key, Object.keys(DOC_TYPES)[index], go(`#doc/new/${index}`), true)),
-          side('Y', 'Payroll', go('#payroll'), true))),
-      h('footer', { class: 'status' }, `${state.user.email} · ${state.user.role} · Enter: agla field · Ctrl+A: Accept · Esc: wapas · Alt+G: Go To`),
+          side('F2', 'Date', changeDate),
+          side('F3', 'Company', go('#company')),
+          h('hr', {}),
+          voucher('F4', 'Contra'), voucher('F5', 'Payment'), voucher('F6', 'Receipt'), voucher('F7', 'Journal'), voucher('F8', 'Sales'), voucher('F9', 'Purchase'),
+          side('F10', 'Other Vouchers', otherVouchers, true),
+          h('hr', {}),
+          voucher('Alt+F5', 'Debit Note'), voucher('Alt+F6', 'Credit Note'),
+          !blocked().includes('Stock Journal') && side('Alt+F7', 'Stock / Mfg Journal', go(`#doc/new/${STOCK_JOURNAL}`), true, view() === 'doc' && location.hash.endsWith(`/${STOCK_JOURNAL}`)),
+          h('hr', {}),
+          side('F11', 'Features', go('#settings/features')),
+          side('F12', 'Configure', go('#settings/config')))),
+      h('footer', { class: 'status' },
+        h('span', {}, `${state.user.email} · ${state.user.role}`),
+        h('span', { class: 'hints' }, 'Enter: Select · Esc: Back · Ctrl+A: Accept · Alt+C: Create · Alt+G: Go To · F2: Date · Alt+F2: Period')),
     ];
   }
 
-  const FIELDS = 'input:not([type=hidden]):not(:disabled), select:not(:disabled)';
+  /* ── where Esc goes back to ────────────────────────────── */
+
+  let trail = ['#home'];
+  function moved(hash) {
+    const here = hash && hash !== '#' ? hash : '#home';
+    const at = trail.indexOf(here);
+    if (here === '#home') trail = ['#home'];
+    else if (at >= 0) trail.length = at + 1;
+    else trail.push(here);
+  }
+
+  async function back() {
+    if (view() === 'home') return quit();
+    if (state.dirty && !(await ask('Quit this screen? Jo save nahi hua wo chala jayega.'))) return;
+    state.dirty = false;
+    trail.pop();
+    location.hash = trail.at(-1) ?? '#home';
+  }
+
+  /* ── keyboard ──────────────────────────────────────────── */
+
+  /** Enter walks a form field by field; after the last one it asks to accept. */
+  async function walk(form, target) {
+    const fields = [...form.querySelectorAll(FIELDS)].filter((f) => f.offsetParent !== null);
+    const next = fields[fields.indexOf(target) + 1];
+    if (next) return next.focus();
+    if (form.dataset.quick !== undefined || (await ask('Accept?'))) form.requestSubmit();
+  }
+
+  const isAccept = (e) => e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'a';
+  const isField = (target) => target.matches?.(FIELDS) && !['checkbox', 'file', 'submit', 'button'].includes(target.type);
+
+  function popupKeys(dialog, event) {
+    if (dialogKeys(dialog, event)) return;
+    // Alt+C inside a pop-up: create the master its pick list needs, without leaving the pop-up.
+    if (event.altKey && !event.ctrlKey && event.code === 'KeyC' && event.target.dataset?.create && canWrite()) return event.preventDefault(), createHere(event.target);
+    const form = event.target.closest?.('form') ?? dialog.querySelector('form');
+    if (!form) return;
+    if (isAccept(event)) return event.preventDefault(), form.requestSubmit();
+    if (event.key === 'Enter' && !event.ctrlKey && !event.altKey && !event.shiftKey && isField(event.target)) {
+      event.preventDefault();
+      walk(form, event.target);
+    }
+  }
 
   function keys(event) {
-    if (!state.user || document.querySelector('dialog[open]')) return;
+    if (!state.user) return;
+    const dialog = topDialog();
+    if (dialog) return popupKeys(dialog, event);
     const { key, target, altKey, ctrlKey, metaKey, shiftKey } = event;
     const stop = () => event.preventDefault();
-    // Accept keys belong to entry screens only, not to settings or login forms.
-    const form = ['voucher', 'invoice', 'doc'].includes(view()) ? document.querySelector('.page form') : null;
+    const form = target.closest?.('.page form') ?? document.querySelector('.page form');
 
     const combo = `${ctrlKey ? 'Ctrl+' : ''}${altKey ? 'Alt+' : ''}${key}`;
     if (canWrite() && Object.hasOwn(DOC_KEYS, combo)) return stop(), go(`#doc/new/${DOC_KEYS[combo]}`)();
-    if (altKey && !ctrlKey && canWrite() && event.code === 'KeyC') return stop(), ledgerDialog();
-    if (altKey && !ctrlKey && event.code === 'KeyN') return stop(), go('#tools/calculator')();
-    if (altKey && !ctrlKey && event.code === 'KeyG') return stop(), goTo();
-    if (altKey && !ctrlKey && event.code === 'KeyK') return stop(), go('#settings')();
-    if (altKey && !ctrlKey && event.code === 'KeyP') return stop(), window.print();
-    if (altKey && !ctrlKey && canWrite() && event.code === 'KeyI') return stop(), go('#invoice/new/sales')();
-    if (altKey && !ctrlKey && canWrite() && (key === 'F5' || key === 'F6')) return stop(), newVoucher(key === 'F5' ? 'Debit Note' : 'Credit Note');
-    if (ctrlKey && !altKey && key.toLowerCase() === 'a' && form && canWrite()) return stop(), form.requestSubmit();
+    if (altKey && !ctrlKey) {
+      const letter = event.code.startsWith('Key') ? event.code.slice(3) : '';
+      if (letter === 'C' && canWrite()) return stop(), createHere();
+      if (letter === 'N') return stop(), go('#tools/calculator')();
+      if (letter === 'I' && canWrite()) return stop(), go('#invoice/new/sales')();
+      if (TOP.some(([k]) => k === letter)) return stop(), openTop(letter);
+      if (key === 'F2') return stop(), changePeriod();
+      if (canWrite() && (key === 'F5' || key === 'F6')) return stop(), newVoucher(key === 'F5' ? 'Debit Note' : 'Credit Note');
+      return;
+    }
+    if (isAccept(event) && form) return stop(), form.requestSubmit();
     if (altKey || ctrlKey || metaKey || shiftKey) return;
 
-    if (key === 'F2') return stop(), focusDate();
-    if (key === 'F3') return stop(), go('#settings')();
-    if (key === 'Escape' && view() !== 'home') return stop(), go('#home')();
+    if (key === 'F1') return stop(), help();
+    if (key === 'F2') return stop(), changeDate();
+    if (key === 'F3') return stop(), go('#company')();
+    if (key === 'F10') return stop(), otherVouchers();
+    if (key === 'F11') return stop(), go('#settings/features')();
+    if (key === 'F12') return stop(), go('#settings/config')();
+    if (key === 'Escape') return stop(), back();
 
-    // Enter walks the form field by field; after the last one it asks to accept.
-    if (key === 'Enter' && form?.contains(target) && target.matches(FIELDS)) {
-      stop();
-      const fields = [...form.querySelectorAll(FIELDS)];
-      const next = fields[fields.indexOf(target) + 1];
-      if (next) next.focus();
-      else if (canWrite() && confirm('Accept?')) form.requestSubmit();
-      return;
-    }
+    if (key === 'Enter' && isField(target) && target.type !== 'search' && target.closest('.page form')) return stop(), walk(target.closest('form'), target);
 
-    if (view() !== 'home' || target.matches('input, select, textarea')) return;
+    const searching = target.type === 'search';
+    if (target.matches?.('input, select, textarea') && !searching) return;
+    const items = () => [...document.querySelectorAll('.page .menu-item, .page td a[href], .page .tree-leaf, .page summary')].filter((n) => n.offsetParent !== null);
     if (key === 'ArrowDown' || key === 'ArrowUp') {
+      const list = items();
+      if (!list.length) return;
       stop();
-      const items = [...document.querySelectorAll('.page .menu-item')];
-      const at = items.indexOf(document.activeElement);
+      const at = list.indexOf(document.activeElement);
       const step = key === 'ArrowDown' ? 1 : -1;
-      items[at < 0 ? 0 : (at + step + items.length) % items.length]?.focus();
+      list[at < 0 ? 0 : (at + step + list.length) % list.length].focus();
       return;
     }
+    if (searching) {
+      if (key === 'Enter') stop(), items()[0]?.click();
+      return;
+    }
+    const box = document.querySelector('.page input[type=search]');
+    if (box && key.length === 1) return box.focus();
+    if (view() !== 'home') return;
     const letter = key.toUpperCase();
-    if (letter === 'Q') return stop(), document.querySelector('.page .quit')?.click();
+    if (letter === 'Q') return stop(), quit();
     const command = commands().find(([k]) => k === letter);
     if (command) stop(), command[2]();
   }
 
-  return { gateway, frame, keys };
+  return { gateway, frame, keys, moved, back, goTo };
 }

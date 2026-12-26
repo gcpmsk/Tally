@@ -3,7 +3,57 @@ TALLY KA BACHA HUA KAAM  (26-12-2026)
 Ye list app ke code aur TallyPrime ke jaane-maane features se bani hai.
 TallyPrime ke har screen se ek-ek karke milaan NAHI hua, isliye kuch chhoot sakta hai.
 
-A) IS BAAR BAN GAYA
+PHASE 1 (26-12-2026): TALLYPRIME JAISA LAYOUT + MASTERS
+=======================================================
+Ye app TallyPrime ki nakal nahi, usi dhang par chalne wala alag app hai. Naam, logo
+aur rang Tally ke nahi hain, aur screen pixel-by-pixel ek jaisi nahi hai.
+
+P1) PEHLE SE CHAL RAHA THA
+- Login, kai company, Owner / Staff / Data entry / Sales / Viewer, Edit Log
+- Accounting, order, stock aur payroll voucher; GST item invoice; POS
+- Balance Sheet, P&L, Trial Balance, Day Book, stock / GST / outstanding reports
+- Tally XML import / export, backup (JSON), password wala backup, Split Company
+
+P2) IS PHASE ME BANA
+- Upar ki patti: K Company, Y Data, Z Exchange, G Go To, O Import, E Export,
+  M E-Mail, P Print, F1 Help (Alt + akshar se bhi khulti hai)
+- Gateway do hisso me: baayein Current Period, Current Date, companies ki list aur
+  Date of Last Entry; daayein menu, chuni hui line peeli
+- Daayin button patti: F2, F3, F4-F9, F10 Other Vouchers, Alt+F5, Alt+F6, Alt+F7,
+  F11, F12. Phone par ye neeche sarakne wali patti ban jaati hai
+- Keys: Enter (agla field / kholna), Esc (ek screen peeche; bina save kaam ho to
+  poochta hai), Ctrl+A (har form aur pop-up me save), Alt+C (jis field me ho wahin
+  naya ledger / item / group / unit / godown), Alt+G, F2 (tarikh), Alt+F2 (period)
+- 28 bane-banaye group (15 primary + 13 sub-group) + apne group, group ke neeche group
+- Ledger: opening Dr/Cr, bill-by-bill, credit limit / period, GSTIN, state,
+  registration type, address, phone, WhatsApp, bank details - ek hi screen par
+- Stock group, stock category, unit (simple aur compound), godown, stock item
+  (HSN, GST, opening qty / rate / value) aur item ke andar hi Bill of Materials
+- Create / Alter / Chart of Accounts (groups → ledgers, stock groups → items)
+- Company: banana, badalna, chunna, delete; financial year aur books ki shuruaat;
+  backup, aur restore jo nayi company bana kar khulta hai
+
+P3) TALLYPRIME SILVER / GOLD SE ABHI BHI ALAG - DHYAN DEIN
+- Voucher entry ka form pehle jaisa hi hai (Dr / Cr lines); Tally ki By / To wali
+  screen aur bill-wise ka New Ref / Agst Ref pop-up nahi bana
+- Reports ka layout Tally jaisa column-wise nahi hai
+- Compound unit sirf master me hai: Box ko Nos me apne aap nahi badalta, aur Tally
+  XML me simple unit ki tarah jaata hai
+- Stock category ka alag report nahi hai
+- Credit limit paar hone par voucher entry me chetavni nahi aati (Exception report me dikhta hai)
+- Registration type sirf likha jaata hai, tax ka hisaab us par nahi badalta
+- Tally XML import me group ke neeche group seedhe bane-banaye group ke neeche aa jaata hai
+- Restore maujooda company ke upar nahi hota, hamesha nayi company banti hai
+- Pehli company (jisse login bana) delete nahi hoti
+- F11, F12, F1 jaisi keys kuch browser apne paas rakhte hain - tab button dabayein.
+  Asli Windows Chrome / Edge par Alt + akshar wali keys test nahi hui
+- Test: local server par headless Chromium me 1366, 1024, 768 aur 390 px chaudai par.
+  Asli tablet, phone, printer aur live Cloudflare D1 par test nahi hua
+- Asli TallyPrime ki screen se saath rakh kar milaan nahi hua
+- PC installer ab build me apne aap nahi jaata (deploy chhota rahe). /pc ka download
+  chalu rakhna ho to Cloudflare me WITH_INSTALLER = 1 jodein
+
+A) PICHHLI BAAR BAN GAYA
 -------------------
 - Bill me extra charge (freight, packing), GST ke saath ya bina; Voucher Class
 - Purchase ka extra charge stock ki cost me (landed cost)

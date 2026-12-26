@@ -16,6 +16,7 @@ import {
   MAX_PAISE,
   VOUCHER_TYPES,
   computeInvoice,
+  rootGroup,
   series,
 } from '../../site/books.js';
 
@@ -209,6 +210,53 @@ function contactInput(body) {
   return { gstin, address: text(body.address ?? '', 'Address', { min: 0, max: 300 }) };
 }
 
+/** Party and bank details kept beside a ledger (master kind `ledgerx`, named by the ledger id). */
+const DETAIL_TEXT = ['subGroup', 'state', 'country', 'regType', 'phone', 'whatsapp', 'email', 'pan', 'bank', 'account', 'ifsc', 'tdsNature', 'priceLevel', 'contact'];
+const DETAIL_NUMBERS = ['creditDays', 'creditLimit', 'interest'];
+
+function detailsInput(value) {
+  const out = {};
+  if (!value || typeof value !== 'object') return out;
+  for (const key of DETAIL_TEXT) if (key in value) out[key] = text(value[key] ?? '', 'Details', { min: 0, max: 120 });
+  for (const key of DETAIL_NUMBERS) {
+    if (!(key in value)) continue;
+    const n = Number(value[key] || 0);
+    if (!Number.isFinite(n) || n < 0 || n > MAX_PAISE) fail(400, 'Credit limit / period / interest me sahi number daalein.');
+    out[key] = n;
+  }
+  if ('billWise' in value) out.billWise = value.billWise === true;
+  return out;
+}
+
+const groupMasters = async (db, books) =>
+  (await db.prepare("SELECT id, name, data FROM masters WHERE user_id = ? AND kind = 'group'").bind(books).all()).results.map((m) => ({ kind: 'group', id: m.id, name: m.name, data: JSON.parse(m.data) }));
+
+/** A ledger may sit under the user's own group: it is stored under that group's predefined root, with the group as its sub-group. */
+async function ledgerBody(db, books, body) {
+  const details = detailsInput(body.details);
+  const billWise = (root) => ('billWise' in details ? { billWise: details.billWise === ['Sundry Debtors', 'Sundry Creditors'].includes(root) ? null : details.billWise } : {});
+  if (Object.hasOwn(GROUPS, body.group)) return { ...body, details: { ...details, ...billWise(body.group), subGroup: '' } };
+  const groups = await groupMasters(db, books);
+  const own = groups.find((g) => g.name.toLowerCase() === String(body.group ?? '').toLowerCase());
+  const root = own && rootGroup(own.name, groups);
+  if (!root) fail(400, 'Sahi group chunein.');
+  return { ...body, group: root, details: { ...details, ...billWise(root), subGroup: own.name } };
+}
+
+/** Merge the details into what is already kept (opening bills stay); empty values are dropped. */
+async function saveDetails(db, books, id, details) {
+  const row = await db.prepare("SELECT data FROM masters WHERE user_id = ? AND kind = 'ledgerx' AND name = ?").bind(books, id).first();
+  const merged = Object.fromEntries(Object.entries({ ...(row && JSON.parse(row.data)), ...details }).filter(([k, v]) => (k === 'billWise' ? typeof v === 'boolean' : Array.isArray(v) ? v.length : v)));
+  if (!Object.keys(merged).length) {
+    if (row) await db.prepare("DELETE FROM masters WHERE user_id = ? AND kind = 'ledgerx' AND name = ?").bind(books, id).run();
+    return;
+  }
+  await db
+    .prepare("INSERT INTO masters (id, user_id, kind, name, data) VALUES (?, ?, 'ledgerx', ?, ?) ON CONFLICT(user_id, kind, name) DO UPDATE SET data = excluded.data")
+    .bind(crypto.randomUUID(), books, id, JSON.stringify(merged))
+    .run();
+}
+
 const saveLedgerInfo = (db, userId, id, { gstin, address }) =>
   db
     .prepare('INSERT OR REPLACE INTO ledger_info (ledger_id, user_id, gstin, address) VALUES (?, ?, ?, ?)')
@@ -336,7 +384,10 @@ async function getBooks({ db, user }) {
     db.prepare('SELECT voucher_id, data FROM voucher_meta WHERE user_id = ?').bind(books),
     db.prepare('SELECT id, kind, name, data FROM masters WHERE user_id = ? ORDER BY name').bind(books),
     db
-      .prepare('SELECT id, company AS name FROM users WHERE id = ?1 OR id IN (SELECT id FROM companies WHERE owner_id = ?1)')
+      .prepare(
+        `SELECT id, company AS name, (SELECT MAX(date) FROM vouchers v WHERE v.user_id = users.id) AS lastEntry
+         FROM users WHERE id = ?1 OR id IN (SELECT id FROM companies WHERE owner_id = ?1) ORDER BY created_at`,
+      )
       .bind(user.owner),
   ]);
   const byId = new Map(vouchers.results.map((v) => [v.id, { ...v, entries: [] }]));
@@ -371,7 +422,8 @@ async function rejectDuplicateName(db, userId, name, exceptId = '') {
   if (row) fail(409, 'Is naam ka ledger pehle se hai.');
 }
 
-async function createLedger({ db, user, body }) {
+async function createLedger({ db, user, body: raw }) {
+  const body = await ledgerBody(db, user.books, raw);
   const { name, group, opening, ...contact } = ledgerInput(body);
   await rejectDuplicateName(db, user.books, name);
   const id = crypto.randomUUID();
@@ -380,10 +432,12 @@ async function createLedger({ db, user, body }) {
     .bind(id, user.books, name, group, opening)
     .run();
   await saveLedgerInfo(db, user.books, id, contact).run();
+  await saveDetails(db, user.books, id, body.details);
   return json({ id }, 201);
 }
 
-async function updateLedger({ db, user, body, id }) {
+async function updateLedger({ db, user, body: raw, id }) {
+  const body = await ledgerBody(db, user.books, raw);
   const { name, group, opening, ...contact } = ledgerInput(body);
   await rejectDuplicateName(db, user.books, name, id);
   const result = await db
@@ -392,6 +446,7 @@ async function updateLedger({ db, user, body, id }) {
     .run();
   if (!result.meta.changes) fail(404, 'Ledger nahi mila.');
   await saveLedgerInfo(db, user.books, id, contact).run();
+  await saveDetails(db, user.books, id, body.details);
   return json({ ok: true });
 }
 
@@ -400,7 +455,10 @@ async function deleteLedger({ db, user, id }) {
   if (used) fail(409, 'Is ledger me voucher hain — pehle wo delete karein.');
   const result = await db.prepare('DELETE FROM ledgers WHERE id = ? AND user_id = ?').bind(id, user.books).run();
   if (!result.meta.changes) fail(404, 'Ledger nahi mila.');
-  await db.prepare('DELETE FROM ledger_info WHERE ledger_id = ? AND user_id = ?').bind(id, user.books).run();
+  await db.batch([
+    db.prepare('DELETE FROM ledger_info WHERE ledger_id = ? AND user_id = ?').bind(id, user.books),
+    db.prepare("DELETE FROM masters WHERE user_id = ? AND kind = 'ledgerx' AND name = ?").bind(user.books, id),
+  ]);
   return json({ ok: true });
 }
 
@@ -492,7 +550,7 @@ const isCess = (n) => Number.isFinite(n) && n >= 0 && n <= 400;
 function itemInput(body) {
   const name = text(body.name, 'Item ka naam', { max: 200 });
   const data = {
-    unit: text(body.unit ?? 'Nos', 'Unit', { max: 20 }),
+    unit: text(body.unit ?? 'Nos', 'Unit', { max: 40 }),
     hsn: text(body.hsn ?? '', 'HSN', { min: 0, max: 8 }),
     gst: body.gst ?? 0,
     cessRate: body.cessRate ?? 0,
@@ -502,6 +560,7 @@ function itemInput(body) {
     openingRate: body.openingRate ?? 0,
     reorder: body.reorder ?? 0,
     stockGroup: text(body.stockGroup ?? '', 'Stock group', { min: 0, max: 120 }),
+    stockCategory: text(body.stockCategory ?? '', 'Stock category', { min: 0, max: 120 }),
     godown: text(body.godown ?? '', 'Godown', { min: 0, max: 60 }),
     barcode: text(body.barcode ?? '', 'Barcode', { min: 0, max: 40 }),
   };
@@ -554,8 +613,17 @@ async function deleteItem({ db, user, id }) {
     .bind(user.books, id)
     .first();
   if (used || inDoc) fail(409, 'Ye item invoice ya voucher me use hua hai.');
+  // Its own Bills of Materials go with it; being a component of another item's BOM blocks the delete.
+  const boms = await db.prepare("SELECT id, data FROM masters WHERE user_id = ? AND kind = 'bom'").bind(user.books).all();
+  const own = [];
+  for (const b of boms.results) {
+    const data = JSON.parse(b.data);
+    if (data.itemId === id) own.push(b.id);
+    else if (Object.entries(data).some(([k, v]) => /^c\d+$/.test(k) && v === id)) fail(409, 'Ye item kisi Bill of Materials ka component hai.');
+  }
   const result = await db.prepare('DELETE FROM items WHERE id = ? AND user_id = ?').bind(id, user.books).run();
   if (!result.meta.changes) fail(404, 'Item nahi mila.');
+  if (own.length) await db.batch(own.map((b) => db.prepare('DELETE FROM masters WHERE id = ? AND user_id = ?').bind(b, user.books)));
   return json({ ok: true });
 }
 
@@ -857,8 +925,8 @@ async function updateMeta({ db, user, body, id }) {
   return json({ ok: true });
 }
 
-const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'payhead', 'attendance', 'stockcategory', 'costcategory', 'vouchertype', 'gstsetup', 'numbering', 'printsetup', 'tdsnature', 'challan', 'leavetype', 'vchclass'];
-const OWNER_KINDS = ['gstsetup', 'numbering', 'printsetup'];
+const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'payhead', 'attendance', 'stockcategory', 'costcategory', 'vouchertype', 'gstsetup', 'numbering', 'printsetup', 'tdsnature', 'challan', 'leavetype', 'vchclass', 'companyinfo'];
+const OWNER_KINDS = ['gstsetup', 'numbering', 'printsetup', 'companyinfo'];
 
 function masterInput(body) {
   if (!MASTER_KINDS.includes(body.kind)) fail(400, 'Master type galat hai.');
@@ -868,9 +936,74 @@ function masterInput(body) {
   return { kind: body.kind, name, data };
 }
 
+/** Company set-up: where the financial year and the books begin, and the company's state. */
+function companyInfoInput(value) {
+  const info = value && typeof value === 'object' ? value : {};
+  const out = {};
+  for (const key of ['fyFrom', 'booksFrom']) {
+    if (!info[key]) continue;
+    if (!isRealDate(info[key])) fail(400, 'Financial year / books ki tarikh galat hai.');
+    out[key] = info[key];
+  }
+  if (out.fyFrom && out.booksFrom && out.booksFrom < out.fyFrom) fail(400, 'Books ki shuruaat financial year se pehle nahi ho sakti.');
+  for (const key of ['state', 'country', 'email', 'mailingName', 'pan']) if (info[key]) out[key] = text(info[key], 'Company details', { max: 120 });
+  return out;
+}
+
+/** A group of the user's own must lead up to one of the predefined groups. */
+async function checkGroup(db, books, name, data, id) {
+  if (Object.keys(GROUPS).some((g) => g.toLowerCase() === name.toLowerCase())) fail(409, 'Ye pehle se bana hua (predefined) group hai.');
+  const others = (await groupMasters(db, books)).filter((m) => m.id !== id);
+  const under = String(data.under ?? '');
+  const parent = Object.hasOwn(GROUPS, under) ? under : others.find((m) => m.name.toLowerCase() === under.toLowerCase())?.name;
+  if (!parent) fail(400, 'Under me sahi group chunein.');
+  if (!rootGroup(name, [...others, { kind: 'group', name, data: { under: parent } }])) fail(400, 'Group apne hi neeche nahi aa sakta.');
+  return { ...data, under: parent };
+}
+
+async function checkUnit(db, books, name, data, id) {
+  if (!data.compound) return data;
+  const units = (await db.prepare("SELECT id, name FROM masters WHERE user_id = ? AND kind = 'unit'").bind(books).all()).results.filter((u) => u.id !== id);
+  const find = (n) => units.find((u) => u.name.toLowerCase() === String(n ?? '').toLowerCase())?.name;
+  const [first, base] = [find(data.first), find(data.base)];
+  if (!first || !base || first === base) fail(400, 'Compound unit me do alag simple unit chunein.');
+  if (!(Number(data.factor) > 0)) fail(400, 'Conversion zero se bada hona chahiye.');
+  return { ...data, first, base, factor: Number(data.factor) };
+}
+
+/** After a group is renamed or moved: point its children and ledgers at it, and keep every ledger under the right predefined group. */
+async function syncGroups(db, books, oldName, newName) {
+  if (oldName && oldName.toLowerCase() !== newName.toLowerCase()) {
+    await db.batch([
+      db.prepare("UPDATE masters SET data = json_set(data, '$.under', ?3) WHERE user_id = ?1 AND kind = 'group' AND lower(json_extract(data, '$.under')) = lower(?2)").bind(books, oldName, newName),
+      db.prepare("UPDATE masters SET data = json_set(data, '$.subGroup', ?3) WHERE user_id = ?1 AND kind = 'ledgerx' AND lower(json_extract(data, '$.subGroup')) = lower(?2)").bind(books, oldName, newName),
+    ]);
+  }
+  const groups = await groupMasters(db, books);
+  const rows = await db
+    .prepare("SELECT l.id, l.grp, json_extract(m.data, '$.subGroup') AS sub FROM masters m JOIN ledgers l ON l.id = m.name AND l.user_id = m.user_id WHERE m.user_id = ? AND m.kind = 'ledgerx' AND json_extract(m.data, '$.subGroup') <> ''")
+    .bind(books)
+    .all();
+  const moved = rows.results.map((r) => ({ id: r.id, from: r.grp, g: rootGroup(r.sub, groups) })).filter((r) => r.g && r.g !== r.from);
+  if (!moved.length) return;
+  await db
+    .prepare(
+      `UPDATE ledgers SET grp = (SELECT json_extract(value, '$.g') FROM json_each(?2) WHERE json_extract(value, '$.id') = ledgers.id)
+       WHERE user_id = ?1 AND id IN (SELECT json_extract(value, '$.id') FROM json_each(?2))`,
+    )
+    .bind(books, JSON.stringify(moved))
+    .run();
+}
+
 async function saveMaster({ db, user, body, id }) {
-  const { kind, name, data } = masterInput(body);
+  const input = masterInput(body);
+  const { kind, name } = input;
+  let { data } = input;
   if (OWNER_KINDS.includes(kind) && user.role !== 'owner') fail(403, 'Sirf Owner badal sakta hai.');
+  const check = { group: checkGroup, unit: checkUnit }[kind];
+  if (check) data = JSON.stringify(await check(db, user.books, name, JSON.parse(data), id));
+  if (kind === 'companyinfo') data = JSON.stringify(companyInfoInput(JSON.parse(data)));
+  const old = kind === 'group' && id ? await db.prepare("SELECT name FROM masters WHERE id = ? AND user_id = ? AND kind = 'group'").bind(id, user.books).first() : null;
   const clash = await db
     .prepare('SELECT 1 FROM masters WHERE user_id = ? AND kind = ? AND name = ? AND id <> ?')
     .bind(user.books, kind, name, id ?? '')
@@ -883,10 +1016,35 @@ async function saveMaster({ db, user, body, id }) {
   }
   const result = await db.prepare('UPDATE masters SET name = ?, data = ? WHERE id = ? AND user_id = ? AND kind = ?').bind(name, data, id, user.books, kind).run();
   if (!result.meta.changes) fail(404, 'Nahi mila.');
+  if (kind === 'group') await syncGroups(db, user.books, old?.name, name);
   return json({ ok: true });
 }
 
+/** Where each master is referred to: [kind of the children, their key] and the key in a stock item. */
+const MASTER_USES = {
+  group: { child: ['group', 'under'], detail: 'subGroup' },
+  stockgroup: { child: ['stockgroup', 'under'], item: 'stockGroup' },
+  stockcategory: { child: ['stockcategory', 'under'], item: 'stockCategory' },
+  godown: { child: ['godown', 'under'], item: 'godown' },
+  unit: { child: ['unit', 'base'], also: 'first', item: 'unit' },
+};
+
+async function rejectUsedMaster(db, books, { kind, name }) {
+  const use = MASTER_USES[kind];
+  if (!use) return;
+  const same = (key) => `lower(json_extract(data, '$.${key}')) = lower(?2)`;
+  const child = await db
+    .prepare(`SELECT 1 FROM masters WHERE user_id = ?1 AND kind = ?3 AND (${same(use.child[1])}${use.also ? ` OR ${same(use.also)}` : ''}) LIMIT 1`)
+    .bind(books, name, use.child[0])
+    .first();
+  const ledger = use.detail && (await db.prepare(`SELECT 1 FROM masters WHERE user_id = ?1 AND kind = 'ledgerx' AND ${same(use.detail)} LIMIT 1`).bind(books, name).first());
+  const item = use.item && (await db.prepare(`SELECT 1 FROM items WHERE user_id = ?1 AND ${same(use.item)} LIMIT 1`).bind(books, name).first());
+  if (child || ledger || item) fail(409, 'Ye master use ho raha hai — pehle uske neeche wale group / ledger / item badlein.');
+}
+
 async function deleteMaster({ db, user, id }) {
+  const row = await db.prepare('SELECT kind, name FROM masters WHERE id = ? AND user_id = ?').bind(id, user.books).first();
+  if (row) await rejectUsedMaster(db, user.books, row);
   const result = await db.prepare('DELETE FROM masters WHERE id = ? AND user_id = ?').bind(id, user.books).run();
   if (!result.meta.changes) fail(404, 'Nahi mila.');
   return json({ ok: true });
@@ -902,7 +1060,12 @@ const defaultLedgers = (db, userId) =>
 async function createCompany({ db, user, body }) {
   const name = text(body.company, 'Company ka naam', { max: 80 });
   const id = crypto.randomUUID();
+  const info = companyInfoInput(body.info);
   await db.batch([
+    ...profileStatements(db, id, body),
+    ...(Object.keys(info).length
+      ? [db.prepare("INSERT INTO masters (id, user_id, kind, name, data) VALUES (?, ?, 'companyinfo', 'Company', ?)").bind(crypto.randomUUID(), id, JSON.stringify(info))]
+      : []),
     db
       .prepare("INSERT INTO users (id, email, company, pw_hash, pw_salt, created_at) VALUES (?, ?, ?, '', '', ?)")
       .bind(id, `company:${id}`, name, now()),
@@ -910,6 +1073,18 @@ async function createCompany({ db, user, body }) {
     ...defaultLedgers(db, id),
   ]);
   return json({ id }, 201);
+}
+
+/** Remove one of the owner's extra companies with everything in it. The first company is the login itself and stays. */
+async function deleteCompany({ db, user, id }) {
+  if (id === user.books) fail(409, 'Khuli hui company delete nahi hoti. Pehle dusri company kholein.');
+  if (!(await db.prepare('SELECT 1 FROM companies WHERE id = ? AND owner_id = ?').bind(id, user.owner).first())) fail(404, 'Company nahi mili.');
+  await db.batch([
+    ...wipe(db, id, ['entries', 'invoices', 'voucher_meta', 'vouchers', 'items', 'ledger_info', 'ledgers', 'masters', 'profiles', 'audit', 'imports']),
+    db.prepare('DELETE FROM companies WHERE id = ? AND owner_id = ?').bind(id, user.owner),
+    db.prepare("DELETE FROM users WHERE id = ? AND email = ?").bind(id, `company:${id}`),
+  ]);
+  return json({ ok: true });
 }
 
 async function getAudit({ db, user }) {
@@ -1098,6 +1273,7 @@ const PRIVATE_ROUTES = {
   'PUT masters/:id': saveMaster,
   'DELETE masters/:id': deleteMaster,
   'POST companies': createCompany,
+  'DELETE companies/:id': deleteCompany,
   'GET audit': getAudit,
   'POST restore': restore,
   'POST import': importData,

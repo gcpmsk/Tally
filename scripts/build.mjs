@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Build the static site into dist/: the Bahi Khata web app (index.html), the PC
- * installer page (pc.html) and the installer parts. The API in functions/ is
+ * installer page (pc.html) and, only with WITH_INSTALLER=1, the installer parts. The API in functions/ is
  * picked up by Cloudflare Pages directly and needs no build step.
  *
  * Cloudflare Pages has a hard limit of 25 MiB per asset file, and the official
@@ -56,19 +56,50 @@ async function copyDir(src, dest) {
   }
 }
 
+const HEADERS = [
+  '/download/*',
+  '  Cache-Control: public, max-age=31536000, immutable',
+  '  Content-Type: application/octet-stream',
+  '  Content-Disposition: attachment; filename="setup.exe.part"',
+  '',
+  '/installer-manifest.json',
+  '  Cache-Control: no-store',
+  '',
+  '/sw.js',
+  '  Cache-Control: no-cache',
+  '',
+  '/*',
+  '  X-Content-Type-Options: nosniff',
+  '  Referrer-Policy: strict-origin-when-cross-origin',
+  "  Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  '',
+].join('\n');
+
+const writeHeaders = () => fs.writeFile(path.join(DIST, '_headers'), HEADERS);
+
 async function main() {
-  const stat = await fs.stat(INSTALLER).catch(() => null);
-  if (!stat) {
+  // The ~69 MiB installer is only for the /pc download page. It is left out of
+  // the build unless WITH_INSTALLER=1, so a normal deploy is a few hundred KiB.
+  const wanted = process.env.WITH_INSTALLER === '1';
+  const stat = wanted ? await fs.stat(INSTALLER).catch(() => null) : null;
+  if (wanted && !stat) {
     console.error(`✗ Installer not found at ${INSTALLER}`);
-    console.error('  Put the Tally installer at installer/setup.exe and run the build again.');
+    console.error('  Put the Tally installer at installer/setup.exe, or build without WITH_INSTALLER=1.');
     process.exit(1);
   }
 
   await fs.rm(DIST, { recursive: true, force: true });
-  await fs.mkdir(DOWNLOAD, { recursive: true });
 
   // 1. Static site
   await copyDir(SITE, DIST);
+
+  if (!stat) {
+    await fs.writeFile(path.join(DIST, 'installer-manifest.json'), `${JSON.stringify({ ...META, excluded: true, size: 0, parts: [] }, null, 2)}\n`);
+    await writeHeaders();
+    console.log(`✓ Web app built → ${DIST}/  (installer left out; WITH_INSTALLER=1 adds the /pc download)`);
+    return;
+  }
+  await fs.mkdir(DOWNLOAD, { recursive: true });
 
   // 2. Split the installer into parts
   const totalSize = stat.size;
@@ -129,28 +160,7 @@ async function main() {
   // 5. Write the manifest AFTER any optional fields were added to it.
   await fs.writeFile(path.join(DIST, 'installer-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 
-  // 6. Pages headers: long cache for parts, no-store for the manifest.
-  await fs.writeFile(
-    path.join(DIST, '_headers'),
-    [
-      '/download/*',
-      '  Cache-Control: public, max-age=31536000, immutable',
-      '  Content-Type: application/octet-stream',
-      '  Content-Disposition: attachment; filename="setup.exe.part"',
-      '',
-      '/installer-manifest.json',
-      '  Cache-Control: no-store',
-      '',
-      '/sw.js',
-      '  Cache-Control: no-cache',
-      '',
-      '/*',
-      '  X-Content-Type-Options: nosniff',
-      '  Referrer-Policy: strict-origin-when-cross-origin',
-      "  Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
-      '',
-    ].join('\n'),
-  );
+  await writeHeaders();
 
   console.log(`\n✓ ${META.product} ${META.releaseLine} — ${(totalSize / 1048576).toFixed(1)} MiB in ${totalParts} parts`);
   console.log(`  sha256 ${totalSha}`);

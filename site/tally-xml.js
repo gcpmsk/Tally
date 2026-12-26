@@ -418,7 +418,7 @@ export function fromTallyXml(sources, newId = () => crypto.randomUUID()) {
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const amount = (p) => (-p / 100).toFixed(2);
 
-const OUT_GROUPS = { Loans: 'Loans (Liability)' };
+const OUT_GROUPS = { Loans: 'Loans (Liability)', 'Misc. Expenses (Asset)': 'Misc. Expenses (ASSET)', 'Deposits (Asset)': 'Deposits (Asset)', 'Bank OD A/c': 'Bank OD A/c', 'Branch / Divisions': 'Branch / Divisions' };
 const fixed = (p) => (p / 100).toFixed(2);
 const tag = (name, value) => (value === '' || value === undefined || value === null ? '' : `<${name}>${esc(value)}</${name}>`);
 const list = (name, body) => `<${name}.LIST>${body}</${name}.LIST>`;
@@ -530,7 +530,7 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
   const ledgerMore = (l) => {
     const x = extra.get(l.id) ?? {};
     const bills = (x.openBills ?? []).map((b) => list('BILLALLOCATIONS', `${tag('BILLDATE', day(b.date))}${tag('NAME', b.ref)}<OPENINGBALANCE>${amount(b.amount)}</OPENINGBALANCE>`)).join('');
-    return `${isParty(l) || billWise.has(l.id) || bills ? '<ISBILLWISEON>Yes</ISBILLWISEON>' : ''}${costLedgers.has(l.id) ? '<ISCOSTCENTRESON>Yes</ISCOSTCENTRESON>' : ''}${tag('INCOMETAXNUMBER', x.pan)}${tag('LEDGERMOBILE', x.phone)}${tag('EMAIL', x.email)}${x.creditDays ? `<BILLCREDITPERIOD>${x.creditDays} Days</BILLCREDITPERIOD>` : ''}${x.creditLimit ? `<CREDITLIMIT>${fixed(x.creditLimit)}</CREDITLIMIT>` : ''}${tag('BANKINGCONFIGBANK', x.bank)}${tag('BANKDETAILS', x.account)}${tag('IFSCODE', x.ifsc)}${bills}`;
+    return `${(x.billWise ?? isParty(l)) || billWise.has(l.id) || bills ? '<ISBILLWISEON>Yes</ISBILLWISEON>' : ''}${costLedgers.has(l.id) ? '<ISCOSTCENTRESON>Yes</ISCOSTCENTRESON>' : ''}${tag('INCOMETAXNUMBER', x.pan)}${tag('LEDGERMOBILE', x.phone)}${tag('EMAIL', x.email)}${x.creditDays ? `<BILLCREDITPERIOD>${x.creditDays} Days</BILLCREDITPERIOD>` : ''}${x.creditLimit ? `<CREDITLIMIT>${fixed(x.creditLimit)}</CREDITLIMIT>` : ''}${tag('BANKINGCONFIGBANK', x.bank)}${tag('BANKDETAILS', x.account)}${tag('IFSCODE', x.ifsc)}${bills}`;
   };
   /** Price list, standard price / cost and BOM of one stock item. */
   const itemMore = (i) => {

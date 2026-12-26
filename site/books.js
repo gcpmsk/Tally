@@ -6,17 +6,22 @@
  * negative, so every balanced voucher sums to exactly 0.
  */
 
+/**
+ * The 28 groups TallyPrime ships with: 15 primary groups and 13 sub-groups.
+ * The key is what is stored with each ledger, so it never changes; `label` is
+ * the name shown on screen where it differs, `parent` makes it a sub-group.
+ */
 export const GROUPS = {
-  'Cash-in-Hand': { nature: 'asset' },
-  'Bank Accounts': { nature: 'asset' },
-  'Sundry Debtors': { nature: 'asset' },
+  'Cash-in-Hand': { nature: 'asset', parent: 'Current Assets' },
+  'Bank Accounts': { nature: 'asset', parent: 'Current Assets' },
+  'Sundry Debtors': { nature: 'asset', parent: 'Current Assets' },
   'Current Assets': { nature: 'asset' },
   'Fixed Assets': { nature: 'asset' },
   Investments: { nature: 'asset' },
   'Capital Account': { nature: 'liability' },
-  Loans: { nature: 'liability' },
-  'Sundry Creditors': { nature: 'liability' },
-  'Duties & Taxes': { nature: 'liability' },
+  Loans: { nature: 'liability', label: 'Loans (Liability)' },
+  'Sundry Creditors': { nature: 'liability', parent: 'Current Liabilities' },
+  'Duties & Taxes': { nature: 'liability', parent: 'Current Liabilities' },
   'Current Liabilities': { nature: 'liability' },
   'Sales Accounts': { nature: 'income', direct: true },
   'Direct Incomes': { nature: 'income', direct: true },
@@ -24,17 +29,67 @@ export const GROUPS = {
   'Purchase Accounts': { nature: 'expense', direct: true },
   'Direct Expenses': { nature: 'expense', direct: true },
   'Indirect Expenses': { nature: 'expense', direct: false },
-  'Reserves & Surplus': { nature: 'liability' },
+  'Reserves & Surplus': { nature: 'liability', parent: 'Capital Account' },
   'Branch / Divisions': { nature: 'liability' },
-  'Bank OD A/c': { nature: 'liability' },
-  'Secured Loans': { nature: 'liability' },
-  'Unsecured Loans': { nature: 'liability' },
-  Provisions: { nature: 'liability' },
+  'Bank OD A/c': { nature: 'liability', parent: 'Loans' },
+  'Secured Loans': { nature: 'liability', parent: 'Loans' },
+  'Unsecured Loans': { nature: 'liability', parent: 'Loans' },
+  Provisions: { nature: 'liability', parent: 'Current Liabilities' },
   'Suspense A/c': { nature: 'liability' },
-  'Deposits (Asset)': { nature: 'asset' },
-  'Loans & Advances (Asset)': { nature: 'asset' },
-  'Misc. Expenses (Asset)': { nature: 'asset' },
+  'Deposits (Asset)': { nature: 'asset', parent: 'Current Assets' },
+  'Loans & Advances (Asset)': { nature: 'asset', parent: 'Current Assets' },
+  'Misc. Expenses (Asset)': { nature: 'asset', label: 'Misc. Expenses (ASSET)' },
+  'Stock-in-Hand': { nature: 'asset', parent: 'Current Assets' },
 };
+
+export const groupLabel = (name) => GROUPS[name]?.label ?? name;
+
+const customGroups = (masters) => masters.filter((m) => m.kind === 'group');
+
+/** The predefined group a group (predefined or the user's own) finally sits under; null when it leads nowhere. */
+export function rootGroup(name, masters = []) {
+  const under = new Map(customGroups(masters).map((m) => [m.name.toLowerCase(), m.data?.under]));
+  for (let g = name, i = 0; g && i < 30; g = under.get(String(g).toLowerCase()), i += 1) {
+    if (Object.hasOwn(GROUPS, g)) return g;
+  }
+  return null;
+}
+
+/** Every group, predefined first, as { name, label, parent, custom }. `parent` is '' for a primary group. */
+export function groupList(masters = []) {
+  const fixed = Object.entries(GROUPS).map(([name, g]) => ({ name, label: g.label ?? name, parent: g.parent ?? '', custom: false }));
+  const own = customGroups(masters)
+    .filter((m) => !Object.hasOwn(GROUPS, m.name) && rootGroup(m.name, masters))
+    .map((m) => ({ name: m.name, label: m.name, parent: m.data.under, custom: true }));
+  return [...fixed, ...own];
+}
+
+/** The group a ledger is shown under: its own sub-group while that still exists, else its predefined group. */
+export function ledgerGroup(ledger, masters = []) {
+  const sub = masters.find((m) => m.kind === 'ledgerx' && m.name === ledger.id)?.data?.subGroup;
+  return sub && rootGroup(sub, masters) === ledger.group && !Object.hasOwn(GROUPS, sub) ? sub : ledger.group;
+}
+
+/** Indian states and union territories with their GST state code. */
+export const STATES = [['Andaman & Nicobar Islands', '35'], ['Andhra Pradesh', '37'], ['Arunachal Pradesh', '12'], ['Assam', '18'], ['Bihar', '10'], ['Chandigarh', '04'], ['Chhattisgarh', '22'],
+  ['Dadra & Nagar Haveli and Daman & Diu', '26'], ['Delhi', '07'], ['Goa', '30'], ['Gujarat', '24'], ['Haryana', '06'], ['Himachal Pradesh', '02'], ['Jammu & Kashmir', '01'], ['Jharkhand', '20'],
+  ['Karnataka', '29'], ['Kerala', '32'], ['Ladakh', '38'], ['Lakshadweep', '31'], ['Madhya Pradesh', '23'], ['Maharashtra', '27'], ['Manipur', '14'], ['Meghalaya', '17'], ['Mizoram', '15'],
+  ['Nagaland', '13'], ['Odisha', '21'], ['Puducherry', '34'], ['Punjab', '03'], ['Rajasthan', '08'], ['Sikkim', '11'], ['Tamil Nadu', '33'], ['Telangana', '36'], ['Tripura', '16'],
+  ['Uttar Pradesh', '09'], ['Uttarakhand', '05'], ['West Bengal', '19']];
+
+/** GST state code of a party: from its GSTIN, else from the state chosen in its master. */
+export const stateCodeOf = (gstin, stateName) => (gstin || '').slice(0, 2) || STATES.find(([name]) => name === stateName)?.[1] || '';
+
+export const REGISTRATION_TYPES = ['Regular', 'Composition', 'Unregistered', 'Consumer'];
+
+/** Start of the financial year holding `date`; `fyFrom` (YYYY-MM-DD) gives the month and day it begins on. */
+export function financialYear(date, fyFrom = '') {
+  const start = /^\d{4}-\d{2}-\d{2}$/.test(fyFrom) ? fyFrom.slice(5) : '04-01';
+  const year = Number(date.slice(0, 4)) - (date.slice(5) < start ? 1 : 0);
+  const from = `${year}-${start}`;
+  const next = new Date(Date.UTC(year + 1, Number(start.slice(0, 2)) - 1, Number(start.slice(3))) - 86_400_000);
+  return { from, to: next.toISOString().slice(0, 10) };
+}
 
 /** Vouchers that carry no accounts. 1 / -1 = goods in / out, 0 = order only. */
 export const DOC_TYPES = {

@@ -10,7 +10,11 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 
 ## Kya hai
 
-- Tally jaisa keyboard layout: Gateway, F-keys, Go To (Alt+G), Enter, Ctrl+A, Esc
+- Tally jaisa layout: upar K / Y / Z / G / O / E / M / P / F1, do hisso wala Gateway, daayin F-key patti; phone, tablet aur computer par
+- Keys: Enter, Esc (poochh kar wapas), Ctrl+A (save), Alt+C (wahin naya master), Alt+G (Go To), F2 (tarikh), Alt+F2 (period)
+- 28 bane-banaye group + apne group; ledger me bill-by-bill, credit limit / period, GSTIN, state, registration type, phone / WhatsApp
+- Stock group, category, unit (simple / compound), godown, stock item ke saath Bill of Materials; Create / Alter / Chart of Accounts
+- Company banana / badalna / delete, financial year, backup aur nayi company me restore
 - Accounting vouchers (F4–F9, Credit / Debit Note), Optional aur Post-dated, cheque no., bill ref, cost centre, foreign currency, TDS/TCS detail
 - Order aur stock vouchers: Sales / Purchase Order, Delivery / Receipt Note, Rejections, Material In / Out, Job Work Order, Stock Journal, Physical Stock
 - Masters: Groups, Ledgers, Cost Centres, Currencies, Budgets, Units, Stock Groups, Items, Godowns, Price Levels, BOM, Employees
@@ -63,7 +67,9 @@ Poora guide: [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md).
 ```
 site/index.html, app.js, app.css   web app (login, vouchers, reports)
 site/business.js                   items, invoice, GST/stock reports, settings
-site/classic.js                    Gateway, function-key bar, keyboard shortcuts
+site/classic.js, tally.css         Gateway, upar ka menu, function-key bar, keyboard shortcuts
+site/dialogs.js                    Yes / No box, pick list, tarikh ka pop-up
+site/hub.js                        Create, Alter, Chart of Accounts, company select / backup / restore
 site/masters.js                    masters, order / stock vouchers, payroll
 site/reports.js                    Display More Reports
 site/tools.js, tally-xml.js        banking, GST files, import / export, edit log
@@ -74,8 +80,8 @@ site/importer.js                   bade data ka parts me upload
 site/books.js                      accounting rules (browser + API dono)
 functions/api/[[path]].js          API: login, session, ledgers, vouchers
 site/pc.html, pc.js, styles.css    TallyPrime PC installer page (/pc)
-installer/setup.exe                original signed installer
-scripts/build.mjs                  site/ → dist/ (installer ko parts me todta hai)
+installer/setup.exe                original signed installer (sirf /pc ke liye; build me apne aap nahi jaata)
+scripts/build.mjs                  site/ → dist/; WITH_INSTALLER=1 ho to installer ke parts bhi
 tests/                             accounting aur API tests
 ```
 
@@ -85,6 +91,8 @@ tests/                             accounting aur API tests
 npm run dev        # http://localhost:3000, local D1 ke saath
 npm test           # accounting rules
 npm run test:api   # API (npm run dev chalu hona chahiye; sirf local par chalayein)
+npm run test:e2e   # browser me poora flow (pehle: npm i --no-save playwright && npx playwright install chromium)
+npm run build:pc   # /pc ke installer parts ke saath build
 ```
 
 ## Security

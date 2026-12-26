@@ -62,5 +62,9 @@ npm run deploy
 
 ## PC installer parts
 
+Build me installer **apne aap nahi jaata**, isliye deploy kuch sau KB ka aur tez rehta hai. `/pc` ka
+download chalu rakhna ho to Pages project → **Settings → Variables and Secrets** me
+`WITH_INSTALLER` = `1` jodein aur dobara deploy karein.
+
 Pages ek file me 25 MiB tak leta hai, isliye build ~69 MiB installer ko 5 MiB ke
 14 parts me todta hai. `/pc` page browser me unhe jodkar SHA-256 check karta hai.

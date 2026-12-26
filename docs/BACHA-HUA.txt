@@ -71,6 +71,12 @@ D) DHYAN DEIN - SEEMA AUR JAANCH BAAKI
 - Data entry / Sales user ko Edit button dikh sakta hai, par server mana karta hai.
 - POS me Card / UPI pehle Bank ledger me jaata hai.
 - Group company me opening stock shamil nahi.
+- Tally bill edit me ek se zyada sales / tax ledger ho to raqam ek ledger me
+  aa jaati hai; ek se zyada bill reference / cost centre ka batwara hat jaata hai.
+- Split Company me stock rate paise tak round hota hai.
+- Staff aur baaki users owner ki sabhi companies dekh sakte hain.
+- Cloudflare free plan ki roz ki write limit bade data par kam pad sakti hai.
+- PF ECR aur GSTR-2A asli portal par test nahi hue. TDS ka hisaab andaza hai.
 - GSTR-9 / CMP-08 / GST JSON portal par test nahi hue. CA se jaanch karwayein.
 
 E) TALLY SILVER / GOLD

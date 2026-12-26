@@ -512,7 +512,7 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
     return `${tag('PARTYLEDGERNAME', ledger.get(inv.party.id)?.name || inv.party.name)}${tag('REFERENCE', inv.ref)}<ISINVOICE>Yes</ISINVOICE>${rest.map((e) => entry('LEDGERENTRIES', e, v)).join('')}${lines}`;
   };
 
-  const voucherRows = ordered.filter((v) => v.entries.length || v.doc).map((v) => msg(`<VOUCHER VCHTYPE="${esc(v.type)}" ACTION="Create"><DATE>${v.date.replaceAll('-', '')}</DATE>${tag('VOUCHERTYPENAME', v.meta?.voucherType || v.type)}${tag('VOUCHERNUMBER', numberOf(v))}${tag('NARRATION', v.narration)}${v.meta?.optional ? '<ISOPTIONAL>Yes</ISOPTIONAL>' : ''}${v.meta?.postDated ? '<ISPOSTDATED>Yes</ISPOSTDATED>' : ''}${body(v)}</VOUCHER>`));
+  const voucherRows = ordered.filter((v) => v.entries.length || v.doc).map((v) => msg(`<VOUCHER VCHTYPE="${esc(v.type)}" ACTION="Create"><DATE>${v.date.replaceAll('-', '')}</DATE>${tag('VOUCHERTYPENAME', of('vouchertype').some((t) => t.name === v.meta?.voucherType) ? v.meta.voucherType : v.type)}${tag('VOUCHERNUMBER', numberOf(v))}${tag('NARRATION', v.narration)}${v.meta?.optional ? '<ISOPTIONAL>Yes</ISOPTIONAL>' : ''}${v.meta?.postDated ? '<ISPOSTDATED>Yes</ISPOSTDATED>' : ''}${body(v)}</VOUCHER>`));
   const ledgerMore = (l) => {
     const x = extra.get(l.id) ?? {};
     const bills = (x.openBills ?? []).map((b) => list('BILLALLOCATIONS', `${tag('BILLDATE', day(b.date))}${tag('NAME', b.ref)}<OPENINGBALANCE>${amount(b.amount)}</OPENINGBALANCE>`)).join('');

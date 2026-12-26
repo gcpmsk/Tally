@@ -1,5 +1,6 @@
 /** Masters, stock / order vouchers and payroll screens. */
 import { DOC_TYPES, GROUPS, toPaise, payslip } from './books.js';
+import { salaryTax } from './extras-logic.js';
 
 export function masterViews(ui) {
   const { state, h, field, table, col, num, rupees, showDate, today, toast, api, run, loadBooks, render } = ui;
@@ -65,6 +66,9 @@ export function masterViews(ui) {
     unit: ['Units', () => [['name', 'Symbol'], ['formal', 'Poora naam'], ['base', 'Compound: base unit', 'select', names('unit')], ['factor', '1 unit = kitne base', 'number']]],
     stockgroup: ['Stock Groups / Categories', () => [['name', 'Naam'], ['under', 'Under', 'select', names('stockgroup')]]],
     godown: ['Godowns / Locations', () => [['name', 'Naam'], ['under', 'Under', 'select', names('godown')], ['address', 'Address']]],
+    stockcategory: ['Stock Categories', () => [['name', 'Naam'], ['under', 'Under', 'select', names('stockcategory')]]],
+    costcategory: ['Cost Categories', () => [['name', 'Naam']]],
+    vouchertype: ['Voucher Types', () => [['name', 'Naam'], ['parent', 'Type of voucher']]],
     pricelist: ['Price Levels / Price List', () => [['level', 'Price level (Retail, Wholesale…)'], ['itemId', 'Item', 'select', items()], ['rate', 'Rate', 'money'], ['disc', 'Disc %', 'number']]],
     bom: ['Bill of Materials', () => [['name', 'BOM naam'], ['itemId', 'Tayyar item', 'select', items()], ['qty', 'Banne wali qty', 'number'],
       ...[1, 2, 3, 4, 5, 6, 7, 8].flatMap((n) => [[`c${n}`, `Component ${n}`, 'select', items()], [`q${n}`, `Qty ${n}`, 'number']])]],
@@ -144,7 +148,7 @@ export function masterViews(ui) {
       if (!(make > 0)) return;
       const ratio = make / (bom.data.qty || 1);
       const rateOf = (itemId) => state.items.find((i) => i.id === itemId)?.purchasePrice ?? 0;
-      const parts = [1, 2, 3, 4, 5, 6, 7, 8].filter((n) => bom.data[`c${n}`] && bom.data[`q${n}`] > 0)
+      const parts = Object.keys(bom.data).filter((k) => /^c\d+$/.test(k)).map((k) => Number(k.slice(1))).filter((n) => bom.data[`c${n}`] && bom.data[`q${n}`] > 0)
         .map((n) => ({ ...blank('out'), itemId: bom.data[`c${n}`], qty: String(Math.round(bom.data[`q${n}`] * ratio * 1000) / 1000) }));
       const cost = parts.reduce((t, p) => t + Number(p.qty) * rateOf(p.itemId), 0);
       d.lines = [...parts, { ...blank('in'), itemId: bom.data.itemId, qty: String(make), rate: money(Math.round(cost / make)) }];
@@ -209,7 +213,12 @@ export function masterViews(ui) {
     pay ??= { month: today().slice(0, 7), days: {} };
     const staff = of('employee');
     const days = new Date(Number(pay.month.slice(0, 4)), Number(pay.month.slice(5)), 0).getDate();
-    const rows = staff.map((e) => ({ name: e.name, days, present: pay.days[e.id] ?? days, ...payslip(e.data, pay.days[e.id] ?? days, days) }));
+    const rows = staff.map((e) => {
+      const slip = payslip(e.data, pay.days[e.id] ?? days, days);
+      const yearly = ((e.data.basic || 0) + (e.data.hra || 0) + (e.data.other || 0)) * 12;
+      const tds = pay.tds && slip.gross ? Math.min(Math.round(salaryTax(yearly).tax / 1200) * 100, slip.net) : 0;
+      return { name: e.name, days, present: pay.days[e.id] ?? days, ...slip, tds, net: slip.net - tds };
+    });
     const sum = (key) => rows.reduce((t, r) => t + r[key], 0);
     const button = h('button', {
       class: 'btn primary write',
@@ -223,6 +232,7 @@ export function masterViews(ui) {
           ['PF Payable', 'Current Liabilities', -sum('pf') - sum('employerPf')],
           ['ESI Payable', 'Current Liabilities', -sum('esi') - sum('employerEsi')],
           ['Professional Tax Payable', 'Duties & Taxes', -sum('pt')],
+          ['TDS on Salary Payable', 'Duties & Taxes', -sum('tds')],
         ].filter((l) => l[2]);
         const entries = [];
         for (const [name, group, amount] of lines) entries.push({ ledgerId: await ledgerId(name, group), amount });
@@ -237,12 +247,13 @@ export function masterViews(ui) {
     return [
       h('h2', {}, 'Payroll Voucher'),
       h('div', { class: 'row' }, field('Mahina', { type: 'month', value: pay.month, onchange: (e) => { pay = { month: e.target.value || today().slice(0, 7), days: {} }; render(); } }),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!pay.tds, onchange: (e) => { pay.tds = e.target.checked; render(); } }), 'Salary TDS kaatein (andaza, new regime)'),
         h('a', { class: 'btn', href: '#masters/employee' }, 'Employees'), h('a', { class: 'btn', href: '#more/payslips' }, 'Pay Slips')),
-      table([col('Employee'), num('Din'), num('Gross'), num('PF'), num('ESI'), num('PT'), num('Net'), num('Employer PF+ESI')], staff.map((e, i) => {
+      table([col('Employee'), num('Din'), num('Gross'), num('PF'), num('ESI'), num('PT'), num('TDS'), num('Net'), num('Employer PF+ESI')], staff.map((e, i) => {
         const r = rows[i];
         return [e.name, h('input', { class: 'tiny', inputmode: 'decimal', value: pay.days[e.id] ?? days, onchange: (ev) => { pay.days[e.id] = Math.min(days, Math.max(0, Number(ev.target.value) || 0)); render(); } }),
-          rupees(r.gross), rupees(r.pf), rupees(r.esi), rupees(r.pt), rupees(r.net), rupees(r.employerPf + r.employerEsi)];
-      }), { foot: [['Total', '', ...['gross', 'pf', 'esi', 'pt', 'net'].map((k) => rupees(sum(k))), rupees(sum('employerPf') + sum('employerEsi'))]] }),
+          rupees(r.gross), rupees(r.pf), rupees(r.esi), rupees(r.pt), rupees(r.tds), rupees(r.net), rupees(r.employerPf + r.employerEsi)];
+      }), { foot: [['Total', '', ...['gross', 'pf', 'esi', 'pt', 'tds', 'net'].map((k) => rupees(sum(k))), rupees(sum('employerPf') + sum('employerEsi'))]] }),
       button,
     ];
   }

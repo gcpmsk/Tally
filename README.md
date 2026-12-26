@@ -24,19 +24,31 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 - GSTR-2B JSON matching, PF ECR file, salary tax aur gratuity ka andaza, FIFO stock value, password wala backup
 - Tally XML import / export, Excel (CSV) import / export, calculator
 
+## Tally se poora data lana
+
+1. TallyPrime: **Alt+E → Masters → All Masters → XML**.
+2. **Day Book → Alt+F2** (poora period) **→ Alt+E → XML**.
+3. App me **nayi khali company** banayein → **Utilities → Import / Export / Backup** → dono file ek saath chunein.
+4. Import report aur **Trial Balance / Stock Summary ko Tally se milayein**.
+
+Aata hai: groups, ledgers (opening, GSTIN, address, bill-wise, credit limit), stock items (opening, godown / batch,
+HSN, GST, BOM, price list), units, godowns, cost centres, currencies, voucher types, employees, accounting aur stock /
+order vouchers, item invoices, cheque / bank date. Cancelled aur unsupported voucher "chhute hue" file me likhe jaate hain.
+
 ## TallyPrime se farak (abhi nahi hai)
 
-- GST / e-invoice / e-way portal se seedha connection; GSTR-2A reconciliation; bank se seedha connection
-- TDS return (24Q/26Q), salary TDS ki apne aap katauti, attendance vouchers
+- GST / e-invoice / e-way portal aur bank se seedha connection
+- TDS return (24Q/26Q), attendance vouchers, salary structure / pay heads
 - TDL customisation, Tally.NET remote access, data sync, TallyVault (sirf backup file lock hoti hai), split company
 - Tally ki data files (.900) seedhe nahi khulti; XML export karke import karein
-- Naye voucher type aur custom security levels, dusri bhashayein, app se seedha email / WhatsApp bhejna (PDF attach nahi hota)
+- Custom security levels, dusri bhashayein, app se seedha email / WhatsApp bhejna (PDF attach nahi hota)
+- Job work ke reports, POS voucher type, scenario columns, comparative (multi-column) reports
 
-Seemayein: stock value sirf weighted average; har voucher me ek cost centre aur ek TDS detail;
-TDS ki ledger entry khud nahi banti; forex gain / loss nahi; compound unit me conversion nahi.
-Tally XML me item lines aur stock vouchers nahi aate-jaate, isliye import ke baad stock quantity
-Tally se match nahi karegi. Ek baar me import / restore lagbhag 1.8 MB data tak.
-GST JSON, GSTR-2B matching aur PF ECR asli portal file par abhi jaanche nahi gaye. Staff / Viewer owner ki sabhi companies dekh sakte hain.
+Seemayein: import asli TallyPrime export par abhi jaancha nahi gaya (sirf banaye hue sample par). Stock value weighted
+average; salary structure aur budget import nahi hote; Tally se aayi item invoice alter nahi hoti (delete karke nayi
+banayein); bina item wali GST entry GST report me nahi ginti. XML **export** me item lines aur stock vouchers nahi jaate.
+Cloudflare free plan ki D1 roz ki write limit bade data par kam pad sakti hai.
+GST JSON, GSTR-2A / 2B matching aur PF ECR asli portal file par jaanche nahi gaye. Staff / Viewer owner ki sabhi companies dekh sakte hain.
 
 ## Pehli baar setup (ek hi baar)
 
@@ -64,6 +76,7 @@ site/masters.js                    masters, order / stock vouchers, payroll
 site/reports.js                    Display More Reports
 site/tools.js, tally-xml.js        banking, GST files, import / export, edit log
 site/extras.js, extras-logic.js    POS, GSTR-2B, PF / tax, FIFO, locked backup
+site/importer.js                   bade data ka parts me upload
 site/books.js                      accounting rules (browser + API dono)
 functions/api/[[path]].js          API: login, session, ledgers, vouchers
 site/pc.html, pc.js, styles.css    TallyPrime PC installer page (/pc)

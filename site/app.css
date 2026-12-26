@@ -243,3 +243,8 @@ meter { width: 100%; min-width: 6rem; }
 
 /* POS: print only the receipt */
 @media print { .page:has(.receipt) > :not(.receipt) { display: none !important; } }
+
+details.group { border-bottom: 1px solid #ccc; padding: 4px 0; }
+details.group > summary { cursor: pointer; }
+.group-total { float: right; display: inline-flex; gap: 24px; font-variant-numeric: tabular-nums; }
+@media print { .group-total { float: right; } }

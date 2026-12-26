@@ -55,6 +55,7 @@ const SCHEMA = [
   // Each extra company has its own row in users (which cannot log in).
   'CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS audit (user_id TEXT NOT NULL, at INTEGER NOT NULL, email TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS imports (user_id TEXT PRIMARY KEY, at INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS idx_audit_user ON audit(user_id, at)',
   'CREATE INDEX IF NOT EXISTS idx_vouchers_user ON vouchers(user_id, date)',
   'CREATE INDEX IF NOT EXISTS idx_entries_user ON entries(user_id)',
@@ -192,7 +193,7 @@ function text(value, label, { min = 1, max = 100 } = {}) {
 }
 
 function ledgerInput(body) {
-  const name = text(body.name, 'Ledger ka naam', { max: 80 });
+  const name = text(body.name, 'Ledger ka naam', { max: 200 });
   if (!Object.hasOwn(GROUPS, body.group)) fail(400, 'Sahi group chunein.');
   const opening = body.opening ?? 0;
   if (!Number.isSafeInteger(opening) || Math.abs(opening) > MAX_PAISE) fail(400, 'Opening balance galat hai.');
@@ -221,8 +222,8 @@ function voucherInput(body) {
   if (!isRealDate(body.date)) fail(400, 'Tarikh galat hai.');
   const narration = text(body.narration ?? '', 'Narration', { min: 0, max: 500 });
   const { entries } = body;
-  if (!Array.isArray(entries) || entries.length < 2 || entries.length > 40) {
-    fail(400, 'Voucher me 2 se 40 lines honi chahiye.');
+  if (!Array.isArray(entries) || entries.length < 2 || entries.length > 500) {
+    fail(400, 'Voucher me 2 se 500 lines honi chahiye.');
   }
   let total = 0;
   for (const e of entries) {
@@ -238,13 +239,13 @@ function voucherInput(body) {
 
 /** Extra voucher details (cheque, cost centre, bill ref, TDS, payroll, …). */
 const META_KEYS = ['chequeNo', 'bankDate', 'billRef', 'costCentre', 'optional', 'postDated', 'currency', 'fxRate', 'fxAmount',
-  'irn', 'ackNo', 'ewayNo', 'vehicle', 'distance', 'tds', 'payroll'];
+  'irn', 'ackNo', 'ewayNo', 'vehicle', 'distance', 'tds', 'payroll', 'voucherNo', 'voucherType', 'reference', 'refDate', 'bills', 'costs'];
 
 function metaInput(value) {
   const meta = {};
   for (const key of META_KEYS) if (value?.[key]) meta[key] = value[key];
   if (meta.bankDate && !isRealDate(meta.bankDate)) fail(400, 'Bank date galat hai.');
-  if (JSON.stringify(meta).length > 50_000) fail(413, 'Voucher details bahut bade hain.');
+  if (JSON.stringify(meta).length > 200_000) fail(413, 'Voucher details bahut bade hain.');
   return meta;
 }
 
@@ -472,9 +473,9 @@ const isQty = (n) => Number.isFinite(n) && n >= 0 && n <= 1e9 && Math.abs(n * 10
 const isPercent = (n) => Number.isFinite(n) && n >= 0 && n <= 100;
 
 function itemInput(body) {
-  const name = text(body.name, 'Item ka naam', { max: 80 });
+  const name = text(body.name, 'Item ka naam', { max: 200 });
   const data = {
-    unit: text(body.unit ?? 'Nos', 'Unit', { max: 10 }),
+    unit: text(body.unit ?? 'Nos', 'Unit', { max: 20 }),
     hsn: text(body.hsn ?? '', 'HSN', { min: 0, max: 8 }),
     gst: body.gst ?? 0,
     salePrice: body.salePrice ?? 0,
@@ -488,7 +489,13 @@ function itemInput(body) {
   };
   if (!isPercent(data.gst)) fail(400, 'GST % galat hai.');
   if (![data.salePrice, data.purchasePrice, data.openingRate].every(isMoney)) fail(400, 'Rate galat hai.');
-  if (![data.openingQty, data.reorder].every(isQty)) fail(400, 'Quantity galat hai.');
+  if (!isQty(Math.abs(data.openingQty)) || !isQty(data.reorder)) fail(400, 'Quantity galat hai.');
+  if (Array.isArray(body.openingLots) && body.openingLots.length) {
+    data.openingLots = body.openingLots.slice(0, 200).map((l) => {
+      if (!isQty(Math.abs(l?.qty))) fail(400, 'Quantity galat hai.');
+      return { qty: l.qty, ...lotInput(l) };
+    });
+  }
   return { name, data: JSON.stringify(data) };
 }
 
@@ -542,7 +549,7 @@ async function invoiceInput({ db, user, body }) {
   if (!isRealDate(body.date)) fail(400, 'Tarikh galat hai.');
   const narration = text(body.narration ?? '', 'Narration', { min: 0, max: 500 });
   const ref = text(body.ref ?? '', 'Bill number', { min: 0, max: 40 });
-  if (!Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > 40) fail(400, '1 se 40 item daalein.');
+  if (!Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > 500) fail(400, '1 se 500 item daalein.');
 
   const party = await db
     .prepare(
@@ -602,6 +609,8 @@ async function saveInvoice(ctx) {
   if (id) {
     const old = await db.prepare('SELECT type FROM vouchers WHERE id = ? AND user_id = ?').bind(id, user.books).first();
     if (!old) fail(404, 'Invoice nahi mila.');
+    const saved = await db.prepare('SELECT data FROM invoices WHERE voucher_id = ? AND user_id = ?').bind(id, user.books).first();
+    if (saved && JSON.parse(saved.data).imported) fail(409, 'Ye Tally se aayi invoice hai. Badalne se extra charges kho sakte hain — delete karke nayi banayein.');
     if (old.type !== kind.type) fail(400, 'Invoice type badla nahi ja sakta.');
   }
   const voucherId = id ?? crypto.randomUUID();
@@ -706,7 +715,7 @@ async function saveDoc({ db, user, body, id }) {
   if (!Object.hasOwn(DOC_TYPES, body.type)) fail(400, 'Voucher type galat hai.');
   if (!isRealDate(body.date)) fail(400, 'Tarikh galat hai.');
   const narration = text(body.narration ?? '', 'Narration', { min: 0, max: 500 });
-  if (!Array.isArray(body.lines) || !body.lines.length || body.lines.length > 100) fail(400, '1 se 100 item daalein.');
+  if (!Array.isArray(body.lines) || !body.lines.length || body.lines.length > 500) fail(400, '1 se 500 item daalein.');
   const found = await db.prepare('SELECT id, name FROM items WHERE user_id = ?').bind(user.books).all();
   const names = new Map(found.results.map((i) => [i.id, i.name]));
   const lines = body.lines.map((l) => {
@@ -742,13 +751,13 @@ async function updateMeta({ db, user, body, id }) {
   return json({ ok: true });
 }
 
-const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario'];
+const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'stockcategory', 'costcategory', 'vouchertype'];
 
 function masterInput(body) {
   if (!MASTER_KINDS.includes(body.kind)) fail(400, 'Master type galat hai.');
   const name = text(body.name, 'Naam', { max: 120 });
   const data = body.data && typeof body.data === 'object' ? JSON.stringify(body.data) : '{}';
-  if (data.length > 10_000) fail(413, 'Details bahut badi hain.');
+  if (data.length > 200_000) fail(413, 'Details bahut badi hain.');
   return { kind: body.kind, name, data };
 }
 
@@ -811,38 +820,22 @@ async function snapshot(db, userId, id) {
 }
 
 /**
- * Load a backup (or converted Tally data) into a company that has no vouchers
- * or items yet. Everything gets a new id, and it is all-or-nothing.
+ * Validate backup / Tally records and turn them into insert statements for one
+ * company. `newId` picks each record's id; `known` holds usable ledger ids.
  */
-async function restore({ db, user, body }) {
-  const books = user.books;
-  const busy = await db
-    .prepare('SELECT 1 FROM vouchers WHERE user_id = ?1 UNION ALL SELECT 1 FROM items WHERE user_id = ?1 LIMIT 1')
-    .bind(books)
-    .first();
-  if (busy) fail(409, 'Restore sirf khali company me hota hai. Pehle nayi company banayein.');
+function bulkInsert(db, books, body, { newId, moved, remap, known }) {
   const list = (key) => (Array.isArray(body[key]) ? body[key] : []);
-  const ids = new Map();
-  const newId = (old) => {
-    const id = crypto.randomUUID();
-    if (typeof old === 'string' && old) ids.set(old, id);
-    return id;
-  };
-  const moved = (value) => ids.get(value) ?? value;
-  /** Swap old ids for new ones anywhere inside stored JSON. */
-  const remap = (value) => JSON.parse(JSON.stringify(value), (_, v) => (typeof v === 'string' ? moved(v) : v));
-
   const ledgers = list('ledgers').map((l) => ({ id: newId(l.id), ...ledgerInput(l) }));
+  for (const l of ledgers) known.add(l.id);
   const items = list('items').map((i) => ({ id: newId(i.id), ...itemInput(i) }));
-  const known = new Set(ledgers.map((l) => l.id));
   const vouchers = list('vouchers').map((v) => ({ source: v, id: newId(v.id) }));
   const rows = [];
   const lines = [];
   const invoices = [];
   const metas = [];
   for (const { source: v, id } of vouchers) {
-    if (!isRealDate(v.date) || !(VOUCHER_TYPES.includes(v.type) || Object.hasOwn(DOC_TYPES, v.type))) fail(400, 'File me galat voucher hai.');
-    rows.push({ id, type: v.type, number: Number(v.number) || rows.length + 1, date: v.date, narration: String(v.narration ?? '').slice(0, 500) });
+    if (!isRealDate(v.date) || !(VOUCHER_TYPES.includes(v.type) || Object.hasOwn(DOC_TYPES, v.type))) fail(400, `File me galat voucher hai (${v.type} ${v.date}).`);
+    rows.push({ id, type: v.type, number: Number(v.number) || rows.length + 1, date: v.date, narration: String(v.narration ?? '').slice(0, 2000) });
     let total = 0;
     (v.entries ?? []).forEach((e, line) => {
       const ledgerId = moved(e.ledgerId);
@@ -861,26 +854,89 @@ async function restore({ db, user, body }) {
   });
 
   // Chunked: one bound value may not exceed D1's size limit.
-  const p = body.profile;
-  const profile = p?.gstin || p?.address || p?.phone ? { ...contactInput(p), phone: String(p.phone ?? '').slice(0, 30) } : null;
   const bulk = (sql, data) =>
-    Array.from({ length: Math.ceil(data.length / 3000) }, (_, i) => db.prepare(sql).bind(books, JSON.stringify(data.slice(i * 3000, i * 3000 + 3000))));
+    Array.from({ length: Math.ceil(data.length / 1000) }, (_, i) => db.prepare(sql).bind(books, JSON.stringify(data.slice(i * 1000, i * 1000 + 1000))));
   const f = (key) => `json_extract(value, '$.${key}')`;
-  await db.batch([
-    ...['ledger_info', 'ledgers', 'masters'].map((t) => db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(books)),
-    ...bulk(`INSERT INTO ledgers (id, user_id, name, grp, opening) SELECT ${f('id')}, ?1, ${f('name')}, ${f('group')}, ${f('opening')} FROM json_each(?2)`, ledgers),
-    ...bulk(`INSERT INTO ledger_info (ledger_id, user_id, gstin, address) SELECT ${f('id')}, ?1, ${f('gstin')}, ${f('address')} FROM json_each(?2)`, ledgers),
-    ...bulk(`INSERT INTO items (id, user_id, name, data) SELECT ${f('id')}, ?1, ${f('name')}, ${f('data')} FROM json_each(?2)`, items),
-    ...bulk(`INSERT INTO vouchers (id, user_id, type, number, date, narration) SELECT ${f('id')}, ?1, ${f('type')}, ${f('number')}, ${f('date')}, ${f('narration')} FROM json_each(?2)`, rows),
-    ...bulk(`INSERT INTO entries (voucher_id, user_id, line, ledger_id, amount) SELECT ${f('v')}, ?1, ${f('line')}, ${f('ledgerId')}, ${f('amount')} FROM json_each(?2)`, lines),
-    ...bulk(`INSERT INTO invoices (voucher_id, user_id, data) SELECT ${f('id')}, ?1, ${f('data')} FROM json_each(?2)`, invoices),
-    ...bulk(`INSERT INTO voucher_meta (voucher_id, user_id, data) SELECT ${f('id')}, ?1, ${f('data')} FROM json_each(?2)`, metas),
-    ...bulk(`INSERT INTO masters (id, user_id, kind, name, data) SELECT ${f('id')}, ?1, ${f('kind')}, ${f('name')}, ${f('data')} FROM json_each(?2)`, masters),
-    ...(profile
-      ? [db.prepare('INSERT OR REPLACE INTO profiles (user_id, gstin, address, phone) VALUES (?, ?, ?, ?)').bind(books, profile.gstin, profile.address, profile.phone)]
-      : []),
-  ]);
-  return json({ ledgers: ledgers.length, items: items.length, vouchers: rows.length }, 201);
+  return {
+    counts: { ledgers: ledgers.length, items: items.length, vouchers: rows.length },
+    statements: [
+      ...bulk(`INSERT INTO ledgers (id, user_id, name, grp, opening) SELECT ${f('id')}, ?1, ${f('name')}, ${f('group')}, ${f('opening')} FROM json_each(?2)`, ledgers),
+      ...bulk(`INSERT INTO ledger_info (ledger_id, user_id, gstin, address) SELECT ${f('id')}, ?1, ${f('gstin')}, ${f('address')} FROM json_each(?2)`, ledgers),
+      ...bulk(`INSERT INTO items (id, user_id, name, data) SELECT ${f('id')}, ?1, ${f('name')}, ${f('data')} FROM json_each(?2)`, items),
+      ...bulk(`INSERT INTO vouchers (id, user_id, type, number, date, narration) SELECT ${f('id')}, ?1, ${f('type')}, ${f('number')}, ${f('date')}, ${f('narration')} FROM json_each(?2)`, rows),
+      ...bulk(`INSERT INTO entries (voucher_id, user_id, line, ledger_id, amount) SELECT ${f('v')}, ?1, ${f('line')}, ${f('ledgerId')}, ${f('amount')} FROM json_each(?2)`, lines),
+      ...bulk(`INSERT INTO invoices (voucher_id, user_id, data) SELECT ${f('id')}, ?1, ${f('data')} FROM json_each(?2)`, invoices),
+      ...bulk(`INSERT INTO voucher_meta (voucher_id, user_id, data) SELECT ${f('id')}, ?1, ${f('data')} FROM json_each(?2)`, metas),
+      ...bulk(`INSERT INTO masters (id, user_id, kind, name, data) SELECT ${f('id')}, ?1, ${f('kind')}, ${f('name')}, ${f('data')} FROM json_each(?2)`, masters),
+    ],
+  };
+}
+
+function profileStatements(db, books, p) {
+  if (!(p?.gstin || p?.address || p?.phone)) return [];
+  const { gstin, address } = contactInput(p);
+  return [db.prepare('INSERT OR REPLACE INTO profiles (user_id, gstin, address, phone) VALUES (?, ?, ?, ?)').bind(books, gstin, address, String(p.phone ?? '').slice(0, 30))];
+}
+
+const isBusy = (db, books) =>
+  db.prepare('SELECT 1 FROM vouchers WHERE user_id = ?1 UNION ALL SELECT 1 FROM items WHERE user_id = ?1 LIMIT 1').bind(books).first();
+
+const wipe = (db, books, tables) => tables.map((t) => db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(books));
+
+/**
+ * Load a small backup into a company that has no vouchers or items yet.
+ * Everything gets a new id, and it is all-or-nothing.
+ */
+async function restore({ db, user, body }) {
+  const books = user.books;
+  if (await isBusy(db, books)) fail(409, 'Restore sirf khali company me hota hai. Pehle nayi company banayein.');
+  const ids = new Map();
+  const newId = (old) => {
+    const id = crypto.randomUUID();
+    if (typeof old === 'string' && old) ids.set(old, id);
+    return id;
+  };
+  const moved = (value) => ids.get(value) ?? value;
+  /** Swap old ids for new ones anywhere inside stored JSON. */
+  const remap = (value) => JSON.parse(JSON.stringify(value), (_, v) => (typeof v === 'string' ? moved(v) : v));
+  const { statements, counts } = bulkInsert(db, books, body, { newId, moved, remap, known: new Set() });
+  await db.batch([...wipe(db, books, ['ledger_info', 'ledgers', 'masters']), ...statements, ...profileStatements(db, books, body.profile)]);
+  return json(counts, 201);
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Large imports arrive in parts: start, any number of batches, finish. An
+ * unfinished import may be started again, which clears what it had loaded.
+ */
+async function importData({ db, user, body }) {
+  const books = user.books;
+  const open = await db.prepare('SELECT 1 FROM imports WHERE user_id = ?').bind(books).first();
+  if (body.phase === 'start') {
+    if (!open && (await isBusy(db, books))) fail(409, 'Import sirf khali company me hota hai. Pehle nayi company banayein.');
+    await db.batch([
+      ...wipe(db, books, ['entries', 'invoices', 'voucher_meta', 'vouchers', 'items', 'ledger_info', 'ledgers', 'masters']),
+      db.prepare('INSERT OR REPLACE INTO imports (user_id, at) VALUES (?, ?)').bind(books, now()),
+      ...profileStatements(db, books, body.profile),
+    ]);
+    return json({ ok: true });
+  }
+  if (!open) fail(409, 'Import shuru nahi hua hai.');
+  if (body.phase === 'finish') {
+    await db.prepare('DELETE FROM imports WHERE user_id = ?').bind(books).run();
+    return json({ ok: true });
+  }
+  const own = await db.prepare('SELECT id FROM ledgers WHERE user_id = ?').bind(books).all();
+  const same = (value) => value;
+  const { statements, counts } = bulkInsert(db, books, body, {
+    newId: (id) => (typeof id === 'string' && UUID.test(id) ? id : fail(400, 'Import data galat hai.')),
+    moved: same,
+    remap: same,
+    known: new Set(own.results.map((l) => l.id)),
+  });
+  if (statements.length) await db.batch(statements);
+  return json(counts, 201);
 }
 
 /** The owner can set a new password for a staff / viewer login. */
@@ -935,13 +991,14 @@ const PRIVATE_ROUTES = {
   'POST companies': createCompany,
   'GET audit': getAudit,
   'POST restore': restore,
+  'POST import': importData,
   'POST password': changePassword,
 };
 
 /** Owner: everything. Staff: enter and edit. Viewer: read only. */
 function authorize(role, method, resource) {
   if (resource === 'password') return;
-  const ownerOnly = ['members', 'profile', 'companies', 'audit', 'restore'].includes(resource) || method === 'DELETE';
+  const ownerOnly = ['members', 'profile', 'companies', 'audit', 'restore', 'import'].includes(resource) || method === 'DELETE';
   if (role !== 'owner' && (ownerOnly || (role !== 'staff' && method !== 'GET'))) fail(403, 'Aapko iski permission nahi hai.');
 }
 
@@ -965,7 +1022,7 @@ export async function onRequest({ request, env }) {
     if (request.method === 'POST' || request.method === 'PUT') {
       if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, 'JSON chahiye.');
       const raw = await request.text();
-      if (raw.length > (resource === 'restore' ? 1_800_000 : 100_000)) fail(413, 'Request bahut badi hai.');
+      if (raw.length > ({ restore: 1_800_000, import: 1_500_000 }[resource] ?? 300_000)) fail(413, 'Request bahut badi hai.');
       try {
         ctx.body = JSON.parse(raw);
       } catch {
@@ -991,9 +1048,12 @@ export async function onRequest({ request, env }) {
         if (!row) fail(403, 'Ye company aapki nahi hai.', 'bad_company');
         Object.assign(user, { books: company, company: row.company });
       }
-      if (request.method !== 'GET' && resource !== 'password') {
+      // Import batches are logged once, when the import finishes.
+      if (request.method !== 'GET' && resource !== 'password' && !(resource === 'import' && ctx.body.phase !== 'finish')) {
         const before = id && ['vouchers', 'invoices', 'docs', 'meta'].includes(resource) ? await snapshot(env.DB, user.books, id) : null;
         const response = await handler(ctx);
+        // Any other change ends an unfinished import, so restarting it can never wipe new work.
+        if (resource !== 'import') await env.DB.prepare('DELETE FROM imports WHERE user_id = ?').bind(user.books).run();
         const { password, ...sent } = ctx.body;
         const detail = JSON.stringify(before ? { before } : resource === 'restore' ? {} : sent).slice(0, 4000);
         await env.DB

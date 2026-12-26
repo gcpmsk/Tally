@@ -1,12 +1,14 @@
 /** Utilities: companies, banking, GST files, import / export, audit log, calculator. */
-import { GROUPS, balances, calculate, formatDrCr, toPaise, amountInWords } from './books.js';
+import { GROUPS, NON_BOOK_TYPES, balances, calculate, formatDrCr, toPaise, amountInWords } from './books.js';
 import { fromTallyXml, toTallyXml } from './tally-xml.js';
+import { freshIds, upload } from './importer.js';
 
 export function toolViews(ui) {
   const { state, h, field, table, col, num, rupees, showDate, today, toast, api, run, loadBooks, render, download, switchCompany } = ui;
 
   let bank = '';
   let log = null;
+  let report = null;
   const ledger = (id) => state.ledgers.find((l) => l.id === id);
   const pin = (address) => Number(String(address).match(/\b\d{6}\b/)?.[0] ?? 0);
   const stcd = (gstin) => (gstin || '').slice(0, 2);
@@ -35,7 +37,7 @@ export function toolViews(ui) {
   }
 
   async function restore(data) {
-    const done = await api('POST', 'restore', data);
+    const done = await upload(api, data, (message) => toast(message));
     await loadBooks();
     toast(`${done.ledgers} ledger, ${done.items} item, ${done.vouchers} voucher aa gaye.`);
     render();
@@ -170,16 +172,31 @@ export function toolViews(ui) {
   function data() {
     const snapshot = () => ({ company: state.company, profile: state.profile, ledgers: state.ledgers, items: state.items, masters: state.masters, vouchers: state.allVouchers });
     const owner = state.user.role === 'owner';
-    const importXml = async (file) => {
-      const text = (await readText(file)).replace(/&#(x[0-9a-f]+|\d+);/gi, (m, n) => (Number(n.startsWith('x') ? `0${n}` : n) < 32 && !['9', '10', '13'].includes(n) ? '' : m)).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
-      const xml = new DOMParser().parseFromString(text.replace(/<\?xml[^>]*\?>/, '').replace(/<(\/?)UDF:/g, '<$1UDF_'), 'application/xml');
-      if (xml.querySelector('parsererror')) throw new Error('XML file padhi nahi ja saki.');
-      const { data: converted, skipped } = fromTallyXml(xml);
+    const importXml = async (files) => {
+      toast('File padh rahe hain…');
+      const texts = [];
+      for (const file of files) texts.push(await readText(file));
+      const { data: converted, skipped, warnings, tallyClosing } = fromTallyXml(texts);
       if (!converted.ledgers.length && !converted.items.length) throw new Error('File me ledger ya item nahi mile.');
-      if (!confirm(`${converted.ledgers.length} ledger, ${converted.items.length} item, ${converted.vouchers.length} voucher milenge. ${skipped.length} voucher chhutenge. Import karein?`)) return;
+      if (!confirm(`${converted.ledgers.length} ledger, ${converted.items.length} item, ${converted.masters.length} dusre master, ${converted.vouchers.length} voucher milenge. ${skipped.length} voucher chhutenge. Import karein?`)) return;
       await restore(converted);
-      if (skipped.length) download('chhute-hue-vouchers.txt', skipped.join('\n'), 'text/plain');
+      const counts = new Map();
+      for (const v of converted.vouchers) counts.set(v.type, (counts.get(v.type) ?? 0) + 1);
+      const books = converted.vouchers.filter((v) => !v.meta.optional && !NON_BOOK_TYPES.includes(v.type) && !(v.meta.postDated && v.date > today()));
+      const here = balances(converted.ledgers, books);
+      report = { counts: [...counts], skipped, warnings, checked: tallyClosing.length, wrong: tallyClosing.filter((l) => here.get(l.id).closing !== l.closing).map((l) => ({ ...l, here: here.get(l.id).closing })) };
+      render();
+      if (warnings.length) toast(`${warnings.length} warning hain — report download karke padhein.`, 'bad');
     };
+    const xmlInput = () => h('label', { class: 'field' }, h('span', {}, 'Tally XML file (Masters aur Day Book dono ek saath chunein)'),
+      h('input', { type: 'file', accept: '.xml', multiple: true, onchange: (e) => { const files = [...e.target.files]; if (files.length) run(e.target, () => importXml(files)); e.target.value = ''; } }));
+    const result = () => report && h('div', { class: 'card' },
+      h('h3', {}, 'Import report'),
+      table([col('Voucher type'), num('Kitne aaye')], report.counts),
+      report.checked > 0 && h('p', { class: 'result' }, report.wrong.length ? `${report.wrong.length} ledger ka balance Tally se alag hai:` : `${report.checked} ledger ka closing balance Tally se match ho gaya.`),
+      report.wrong.length > 0 && table([col('Ledger'), num('Tally me'), num('Yahan')], report.wrong.slice(0, 200).map((l) => [l.name, formatDrCr(l.closing), formatDrCr(l.here)])),
+      !report.checked && h('p', { class: 'muted' }, 'File me closing balance nahi tha — Trial Balance ko Tally ke Trial Balance se milayein.'),
+      report.skipped.length + report.warnings.length > 0 && h('button', { class: 'btn', onclick: () => download('import-report.txt', ['CHHUTE HUE VOUCHER', ...report.skipped, '', 'DHYAN DEIN', ...report.warnings].join('\n'), 'text/plain') }, `Chhute hue (${report.skipped.length}) aur warnings (${report.warnings.length}) download`));
     /** Ledgers: name,group,opening(Dr +, Cr -),gstin · Items: name,unit,hsn,gst,salePrice,purchasePrice,openingQty,openingRate */
     const importCsv = (kind) => async (file) => {
       const [, ...rows] = parseCsv(await readText(file));
@@ -202,9 +219,16 @@ export function toolViews(ui) {
         h('button', { class: 'btn', onclick: () => json(`backup-${today()}.json`, snapshot()) }, 'Backup (JSON)'),
         h('button', { class: 'btn', onclick: () => download(`tally-${today()}.xml`, toTallyXml(snapshot()), 'application/xml') }, 'Tally XML export')),
       owner && [
-        h('h3', {}, 'Restore / Import (khali company me)'),
-        fileInput('Backup restore (JSON)', '.json', async (f) => restore(JSON.parse(await readText(f)))),
-        fileInput('Tally se data: XML (Export → Masters aur Day Book)', '.xml', importXml),
+        h('h3', {}, 'Tally se poora data (khali company me)'),
+        h('ol', { class: 'muted small' },
+          h('li', {}, 'TallyPrime me company kholein → Alt+E (Export) → Masters → Type: All Masters → Format: XML → Export.'),
+          h('li', {}, 'Day Book kholein → Alt+F2 se poora period chunein (pehli entry se aaj tak) → Alt+E → Current → Format: XML.'),
+          h('li', {}, 'Yahan Company Select / Create se nayi company banayein, phir dono XML ek saath chunein.'),
+          h('li', {}, 'Tally ki .900 data files seedhe upload nahi hoti.')),
+        xmlInput(),
+        result(),
+        h('h3', {}, 'Backup restore'),
+        fileInput('Backup restore (JSON)', '.json', async (f) => restore(freshIds(JSON.parse(await readText(f))))),
       ],
       state.user.role !== 'viewer' && [
         h('h3', {}, 'Excel (CSV) import'),
@@ -235,7 +259,7 @@ export function toolViews(ui) {
   ];
 
   return {
-    reset() { bank = ''; log = null; },
+    reset() { bank = ''; log = null; report = null; },
     view(key) {
       if (key !== 'audit') log = null;
       const found = LIST.find(([k]) => k === key);

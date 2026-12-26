@@ -52,7 +52,10 @@ export const DOC_TYPES = {
   'Physical Stock': 'count',
 };
 
-export const VOUCHER_TYPES = ['Payment', 'Receipt', 'Contra', 'Journal', 'Sales', 'Purchase', 'Credit Note', 'Debit Note'];
+export const VOUCHER_TYPES = ['Payment', 'Receipt', 'Contra', 'Journal', 'Sales', 'Purchase', 'Credit Note', 'Debit Note', 'Memorandum', 'Reversing Journal'];
+
+/** Recorded, but never counted in the books. */
+export const NON_BOOK_TYPES = ['Memorandum', 'Reversing Journal'];
 
 /** Item invoices. `stock` is the direction goods move; `partyDr` the party's side. */
 export const INVOICE_KINDS = {
@@ -88,7 +91,8 @@ const round3 = (n) => Math.round(n * 1000) / 1000;
  */
 export function movements(items, vouchers, to = '') {
   const invoiced = new Set(vouchers.map((v) => v.invoice?.tracking).filter(Boolean));
-  const list = items.map((i) => ({ itemId: i.id, date: '', qty: i.openingQty, godown: i.godown || '', batch: '', cost: 0, costQty: 0 }));
+  const list = items.flatMap((i) => (i.openingLots?.length ? i.openingLots : [{ qty: i.openingQty, godown: i.godown }])
+    .map((o) => ({ itemId: i.id, date: '', qty: o.qty, godown: o.godown || '', batch: o.batch || '', expiry: o.expiry || '', cost: 0, costQty: 0 })));
   const sorted = vouchers.filter((v) => (v.invoice || v.doc) && (!to || v.date <= to)).sort((a, b) => a.date.localeCompare(b.date));
   for (const v of sorted) {
     const add = (l, qty, cost = 0, costQty = 0) =>
@@ -97,7 +101,7 @@ export function movements(items, vouchers, to = '') {
       const kind = INVOICE_KINDS[v.invoice.kind];
       const buying = kind.group === 'Purchase Accounts';
       for (const l of v.invoice.lines) {
-        add(l, v.invoice.tracking ? 0 : kind.stock * l.qty, buying ? kind.stock * l.taxable : 0, buying ? kind.stock * l.qty : 0);
+        add(l, v.invoice.tracking || l.tracked ? 0 : kind.stock * l.qty, buying ? kind.stock * l.taxable : 0, buying ? kind.stock * l.qty : 0);
       }
       continue;
     }
@@ -122,12 +126,16 @@ export function movements(items, vouchers, to = '') {
 /** Quantities and value per item, at weighted average cost. */
 export function stockSummary(items, vouchers, { from = '', to = '' } = {}) {
   const all = movements(items, vouchers, to);
+  const byItem = new Map();
+  for (const m of all) {
+    if (!byItem.has(m.itemId)) byItem.set(m.itemId, []);
+    byItem.get(m.itemId).push(m);
+  }
   return items.map((item) => {
     const opening = Math.round(item.openingQty * item.openingRate);
     let [costQty, costValue, openingQty, inQty, outQty] = [item.openingQty, opening, 0, 0, 0];
     let [beforeQty, beforeValue] = [costQty, costValue];
-    for (const m of all) {
-      if (m.itemId !== item.id) continue;
+    for (const m of byItem.get(item.id) ?? []) {
       const before = !m.date || (from && m.date < from);
       if (before) openingQty += m.qty;
       else if (m.qty > 0) inQty += m.qty;

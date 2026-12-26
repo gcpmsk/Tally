@@ -1,6 +1,7 @@
 /** POS billing, GSTR-2B matching, payroll statutory, FIFO and locked backup screens. */
 import { computeInvoice, toPaise } from './books.js';
 import { fifoStock, gratuity, lockBackup, match2b, pfEcr, salaryTax, unlockBackup } from './extras-logic.js';
+import { freshIds, upload } from './importer.js';
 
 export function extraViews(ui, masters) {
   const { state, h, field, table, col, num, rupees, showDate, today, toast, api, run, loadBooks, render, download } = ui;
@@ -63,10 +64,10 @@ export function extraViews(ui, masters) {
   /* ── GSTR-2B ── */
   function gstr2b() {
     return [
-      h('p', { class: 'muted small' }, 'GST portal se us mahine ki GSTR-2B JSON download karke chunein. Purchase bill me supplier ka bill number "Ref" me hona chahiye.'),
+      h('p', { class: 'muted small' }, 'GST portal se us mahine ki GSTR-2A ya 2B JSON download karke chunein. Purchase bill me supplier ka bill number "Ref" me hona chahiye.'),
       h('label', { class: 'field inline' }, h('span', {}, 'Mahina'), h('input', { type: 'month', value: month || today().slice(0, 7), onchange: (e) => { month = e.target.value; matched = null; render(); } })),
-      filePick('GSTR-2B JSON', async (f) => { const m = month || today().slice(0, 7); matched = match2b(JSON.parse(await f.text()), state.vouchers.filter((v) => v.date.startsWith(m))); render(); }),
-      matched && table([col('Status'), col('Supplier'), col('Bill no.'), col('Tarikh'), num('GST books'), num('GST 2B')],
+      filePick('GSTR-2A / 2B JSON', async (f) => { const m = month || today().slice(0, 7); matched = match2b(JSON.parse(await f.text()), state.vouchers.filter((v) => v.date.startsWith(m))); render(); }),
+      matched && table([col('Status'), col('Supplier'), col('Bill no.'), col('Tarikh'), num('GST books'), num('GST portal')],
         matched.map((r) => [r.status, `${r.name} (${r.gstin})`, r.number, r.date ? showDate(r.date) : '', rupees(r.book), rupees(r.portal)])),
     ];
   }
@@ -85,7 +86,7 @@ export function extraViews(ui, masters) {
       }))) : h('p', { class: 'muted' }, 'Pehle payroll voucher banayein.'),
       h('h3', {}, 'Salary par income tax (new regime, 2026-27) — andaza'),
       table([col('Employee'), num('Taxable saalana'), num('Tax saalana'), num('TDS har mahine')], tax.map((t) => [t.e.name, rupees(t.taxable), rupees(t.tax), rupees(Math.round(t.tax / 1200) * 100)])),
-      h('p', { class: 'muted small' }, 'Payroll voucher me TDS apne aap nahi katta. Old regime aur dusri income shamil nahi.'),
+      h('p', { class: 'muted small' }, 'Payroll voucher me "Salary TDS" chunne par ye TDS katta hai. Old regime aur dusri income shamil nahi.'),
       h('h3', {}, 'Gratuity — andaza'),
       table([col('Employee'), col('Joining'), num('Saal'), num('Gratuity')], staff.map((e) => {
         const g = gratuity(e.data.basic, e.data.joined, today());
@@ -117,7 +118,7 @@ export function extraViews(ui, masters) {
       h('label', { class: 'field' }, h('span', {}, 'Password'), password),
       make,
       state.user.role === 'owner' && filePick('Locked backup restore (khali company me)', async (f) => {
-        const done = await api('POST', 'restore', await unlockBackup(await f.text(), password.value));
+        const done = await upload(api, freshIds(await unlockBackup(await f.text(), password.value)));
         await loadBooks();
         toast(`${done.vouchers} voucher aa gaye.`);
         render();
@@ -126,7 +127,7 @@ export function extraViews(ui, masters) {
   }
 
   const LIST = [
-    ['pos', 'POS Billing', pos, true], ['gstr2b', 'GSTR-2B Reconciliation', gstr2b], ['statutory', 'PF ECR, Salary Tax, Gratuity', statutory],
+    ['pos', 'POS Billing', pos, true], ['gstr2b', 'GSTR-2A / 2B Reconciliation', gstr2b], ['statutory', 'PF ECR, Salary Tax, Gratuity', statutory],
     ['fifo', 'Stock Value (FIFO)', fifo], ['vault', 'Password wala Backup', vault],
   ];
 

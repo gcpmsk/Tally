@@ -45,16 +45,18 @@ const billKey = (gstin, number) => `${gstin}|${String(number).toUpperCase().repl
 
 /** Match the portal's GSTR-2B JSON against purchase bills and debit notes of the same period. */
 export function match2b(json, vouchers) {
-  const doc = json?.data?.docdata ?? json?.docdata;
-  if (!doc) throw new Error('Ye GSTR-2B ki JSON file nahi lagti.');
+  // GSTR-2A has b2b / cdn at the top level, with tax under itms[].itm_det.
+  const is2a = Array.isArray(json?.b2b) || Array.isArray(json?.cdn);
+  const doc = is2a ? { b2b: json.b2b, cdnr: (json.cdn ?? []).map((s) => ({ ...s, nt: (s.nt ?? []).map((n) => ({ ...n, typ: n.ntty, ntnum: n.nt_num })) })) } : (json?.data?.docdata ?? json?.docdata);
+  if (!doc) throw new Error('Ye GSTR-2A / 2B ki JSON file nahi lagti.');
   const paise = (n) => Math.round(Number(n || 0) * 100);
   const portal = new Map();
   const add = (kind, supplier, d, number) => {
-    const parts = d.items ?? [d];
-    const total = (key) => parts.reduce((t, p) => t + paise(p[key]), 0);
+    const parts = d.items ?? d.itms?.map((i) => i.itm_det) ?? [d];
+    const total = (...keys) => parts.reduce((t, p) => t + paise(keys.map((k) => p[k]).find((v) => v != null)), 0);
     portal.set(`${kind}|${billKey(supplier.ctin, number)}`, {
       gstin: supplier.ctin, name: supplier.trdnm ?? '', number,
-      taxable: total('txval'), tax: total('igst') + total('cgst') + total('sgst'),
+      taxable: total('txval'), tax: total('igst', 'iamt') + total('cgst', 'camt') + total('sgst', 'samt'),
     });
   };
   for (const s of doc.b2b ?? []) for (const d of s.inv ?? []) add('purchase', s, d, d.inum);

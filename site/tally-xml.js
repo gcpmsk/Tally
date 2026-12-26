@@ -1,85 +1,391 @@
 /**
  * Tally XML ⇄ Bahi Khata data. Tally writes debit amounts as NEGATIVE numbers,
  * this app stores debit as positive, so signs are flipped both ways.
+ * No DOM needed: the small parser below also runs in Node tests.
  */
-import { GROUPS, GSTIN_PATTERN } from './books.js';
+import { DOC_TYPES, GROUPS, GSTIN_PATTERN, INVOICE_KINDS, VOUCHER_TYPES } from './books.js';
 
-const paise = (text) => {
-  const n = Number(String(text ?? '').replace(/,/g, '').trim().split(/[ /]/)[0]);
-  return Number.isFinite(n) ? Math.round(n * 100) : 0;
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+// Tally marks its reserved words with control characters ("&#4; Primary"); drop them.
+const decode = (s) => s
+  .replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => {
+    if (e[0] !== '#') return ENTITIES[e] ?? m;
+    const code = Number(e[1] === 'x' || e[1] === 'X' ? `0${e.slice(1)}` : e.slice(1));
+    return code < 32 || code > 0x10ffff ? '' : String.fromCodePoint(code);
+  })
+  .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
+
+export function parseXml(xml) {
+  const root = { tag: '', attrs: {}, kids: [], text: '' };
+  const stack = [root];
+  const token = /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<[?!][^>]*>|<(\/?)([^\s/>]+)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>|([^<]+)/g;
+  for (const [, cdata, close, tag, attrs, empty, text] of xml.matchAll(token)) {
+    const top = stack.at(-1);
+    if (cdata !== undefined) top.text += cdata;
+    else if (text !== undefined) { if (text.trim()) top.text += decode(text).trim(); } else if (!tag) continue;
+    else if (close) {
+      if (top.tag !== tag.toUpperCase()) throw new Error('XML file adhoori ya kharab hai.');
+      stack.pop();
+    } else {
+      const node = { tag: tag.toUpperCase(), attrs: {}, kids: [], text: '' };
+      for (const [, key, a, b] of attrs.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) node.attrs[key.toUpperCase()] = decode(a ?? b).trim();
+      top.kids.push(node);
+      if (!empty) stack.push(node);
+    }
+  }
+  if (stack.length !== 1 || !root.kids.length) throw new Error('XML file adhoori ya kharab hai.');
+  return root;
+}
+
+const kid = (n, tag) => n?.kids.find((c) => c.tag === tag);
+const val = (n, ...tags) => {
+  for (const tag of tags) {
+    const text = kid(n, tag)?.text.trim();
+    if (text) return text;
+  }
+  return '';
 };
-const GROUP_ALIASES = { 'Bank OCC A/c': 'Bank OD A/c', 'Loans (Liability)': 'Loans', 'Direct Expense': 'Direct Expenses', 'Stock-in-Hand': 'Current Assets', 'Income (Direct)': 'Direct Incomes', 'Income (Indirect)': 'Indirect Incomes', 'Expenses (Direct)': 'Direct Expenses', 'Expenses (Indirect)': 'Indirect Expenses' };
-const TYPES = ['Payment', 'Receipt', 'Contra', 'Journal', 'Sales', 'Purchase', 'Credit Note', 'Debit Note'];
+/** Tally writes many empty "X.LIST" blocks, so only those with content count. */
+const lists = (n, ...tags) => (n ? n.kids.filter((c) => tags.includes(c.tag) && c.kids.length) : []);
+const deep = (n, tag, out = []) => {
+  for (const c of n.kids) {
+    if (c.tag === tag) out.push(c);
+    deep(c, tag, out);
+  }
+  return out;
+};
+const deepVal = (n, tag) => deep(n, tag).map((c) => c.text.trim()).filter(Boolean).at(-1) ?? '';
+const nameOf = (n) => n.attrs.NAME || val(n, 'NAME') || kid(kid(kid(n, 'LANGUAGENAME.LIST'), 'NAME.LIST'), 'NAME')?.text.trim() || '';
 
-/** @param doc a parsed XML Document */
-export function fromTallyXml(doc) {
-  const all = (node, tag) => [...node.getElementsByTagName(tag)];
-  const child = (node, tag) => [...node.children].find((c) => c.tagName === tag)?.textContent.trim() ?? '';
-  const nameOf = (node) => node.getAttribute('NAME') || node.getElementsByTagName('NAME')[0]?.textContent.trim() || '';
+/** "1,234.50", "100.00/Nos", "(-)3 Nos", "-$10 @ 83 = -830.00" → number */
+const num = (text) => {
+  const s = String(text ?? '').split('=').at(-1).replace(/,/g, '');
+  const n = Number(s.match(/\d+(\.\d+)?/)?.[0] ?? 0);
+  return s.includes('-') ? -n : n;
+};
+const paise = (text) => Math.round(num(text) * 100) || 0;
+const round3 = (n) => Math.round(n * 1000) / 1000;
+const isoDate = (d) => (/^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : '');
+const meaningful = (s) => (/^(|primary|not applicable|any|end of list)$/i.test(s.trim()) ? '' : s.trim());
+const godownName = (s) => (/^main location$/i.test(s) ? '' : meaningful(s).slice(0, 60));
+const batchName = (s) => (/^primary batch$/i.test(s) ? '' : meaningful(s).slice(0, 40));
+const yes = (n, tag) => /^yes$/i.test(val(n, tag));
 
-  const parents = new Map(all(doc, 'GROUP').map((g) => [nameOf(g), child(g, 'PARENT')]));
+const GROUP_ALIASES = { 'Bank OCC A/c': 'Bank OD A/c', 'Bank OD Accounts': 'Bank OD A/c', 'Loans (Liability)': 'Loans', 'Direct Expense': 'Direct Expenses', 'Indirect Expense': 'Indirect Expenses', 'Direct Income': 'Direct Incomes', 'Indirect Income': 'Indirect Incomes', 'Stock-in-Hand': 'Current Assets', 'Income (Direct)': 'Direct Incomes', 'Income (Indirect)': 'Indirect Incomes', 'Expenses (Direct)': 'Direct Expenses', 'Expenses (Indirect)': 'Indirect Expenses', 'Retained Earnings': 'Reserves & Surplus', 'Deposits (Assets)': 'Deposits (Asset)', 'Misc. Expenses (ASSET)': 'Misc. Expenses (Asset)', 'Loans & Advances (Asset)': 'Loans & Advances (Asset)' };
+const TYPE_ALIASES = { 'manufacturing journal': 'Stock Journal', payroll: 'Journal' };
+const ALL_TYPES = [...VOUCHER_TYPES, ...Object.keys(DOC_TYPES)];
+const MASTER_TAGS = new Set(['GROUP', 'LEDGER', 'STOCKGROUP', 'STOCKCATEGORY', 'UNIT', 'GODOWN', 'COSTCATEGORY', 'COSTCENTRE', 'CURRENCY', 'VOUCHERTYPE', 'STOCKITEM', 'VOUCHER', 'BUDGET']);
+
+/**
+ * @param sources one XML string or many (Masters and Day Book exports together)
+ * @returns { data, skipped, warnings, tallyClosing }
+ */
+export function fromTallyXml(sources, newId = () => crypto.randomUUID()) {
+  const found = new Map([...MASTER_TAGS].map((t) => [t, []]));
+  const walk = (n) => {
+    for (const c of n.kids) {
+      if (MASTER_TAGS.has(c.tag) && c.kids.length) found.get(c.tag).push(c);
+      else walk(c);
+    }
+  };
+  for (const xml of [sources].flat()) walk(parseXml(xml));
+  const nodes = (tag) => found.get(tag);
+  const skipped = [];
+  const warnings = [];
+  const tallyClosing = [];
+
+  const masters = new Map();
+  const taken = new Set();
+  const master = (kind, name, data = {}) => {
+    const full = String(name).trim();
+    if (!full) return;
+    const key = `${kind}|${full.toLowerCase()}`;
+    const old = masters.get(key);
+    if (old) return void Object.assign(old.data, data);
+    // Names are limited to 120 letters; keep two long ones from becoming the same.
+    let clean = full.slice(0, 120);
+    for (let i = 2; taken.has(`${kind}|${clean.toLowerCase()}`); i += 1) clean = `${full.slice(0, 112)} (${i})`;
+    taken.add(`${kind}|${clean.toLowerCase()}`);
+    masters.set(key, { id: newId(), kind, name: clean, data });
+  };
+
+  /* ── groups and ledgers ── */
+  const parents = new Map(nodes('GROUP').map((g) => [nameOf(g).toLowerCase(), val(g, 'PARENT')]));
+  const base = new Map(Object.keys(GROUPS).map((g) => [g.toLowerCase(), g]));
+  for (const [alias, g] of Object.entries(GROUP_ALIASES)) base.set(alias.toLowerCase(), g);
   const resolve = (group) => {
-    for (let g = group, i = 0; g && i < 20; g = parents.get(g), i += 1) {
-      const known = GROUP_ALIASES[g] ?? g;
-      if (Object.hasOwn(GROUPS, known)) return known;
+    for (let g = group, i = 0; g && i < 30; g = parents.get(g.toLowerCase()), i += 1) {
+      if (base.has(g.toLowerCase())) return base.get(g.toLowerCase());
     }
     return 'Suspense A/c';
   };
+  for (const g of nodes('GROUP')) if (!base.has(nameOf(g).toLowerCase())) master('group', nameOf(g), { under: resolve(nameOf(g)) });
 
   const ledgers = new Map();
+  const taxHead = new Map();
+  const extras = new Map();
   const ledger = (name, group = 'Suspense A/c') => {
-    const key = name.toLowerCase();
-    if (!ledgers.has(key)) ledgers.set(key, { id: `L${ledgers.size}`, name: name.slice(0, 80), group, opening: 0, gstin: '', address: '' });
-    return ledgers.get(key);
+    const key = name.trim().toLowerCase();
+    let row = ledgers.get(key);
+    if (!row) {
+      row = { id: newId(), name: name.trim().slice(0, 200), group, opening: 0, gstin: '', address: '' };
+      ledgers.set(key, row);
+    }
+    return row;
   };
-  for (const node of all(doc, 'LEDGER')) {
+  const headOf = (text) => (/igst|integrated/i.test(text) ? 'igst' : /sgst|utgst|state tax|ut tax/i.test(text) ? 'sgst' : /cgst|central tax/i.test(text) ? 'cgst' : '');
+  for (const node of nodes('LEDGER')) {
     const name = nameOf(node);
-    if (!name || name === 'Profit & Loss A/c') continue;
-    const gstin = (child(node, 'PARTYGSTIN') || node.getElementsByTagName('GSTIN')[0]?.textContent.trim() || '').toUpperCase();
-    Object.assign(ledger(name), {
-      group: resolve(child(node, 'PARENT')),
-      opening: -paise(child(node, 'OPENINGBALANCE')) || 0,
+    if (!name) continue;
+    const parent = meaningful(val(node, 'PARENT'));
+    const opening = -paise(val(node, 'OPENINGBALANCE')) || 0;
+    const isPl = /^profit & loss a\/c$/i.test(name);
+    if (isPl && !opening) continue;
+    const mail = lists(node, 'LEDMAILINGDETAILS.LIST').at(-1);
+    const gstin = (val(node, 'PARTYGSTIN') || deepVal(node, 'GSTIN')).toUpperCase();
+    const address = deep(node, 'ADDRESS').map((a) => a.text.trim()).filter(Boolean);
+    const row = ledger(name);
+    Object.assign(row, {
+      group: isPl ? 'Reserves & Surplus' : resolve(parent), opening,
       gstin: GSTIN_PATTERN.test(gstin) ? gstin : '',
-      address: all(node, 'ADDRESS').map((a) => a.textContent.trim()).join(', ').slice(0, 300),
+      address: [...new Set([...address, val(mail, 'STATE') || val(node, 'LEDSTATENAME'), val(mail, 'PINCODE') || val(node, 'PINCODE')])].filter(Boolean).join(', ').slice(0, 300),
     });
+    const head = headOf(`${val(node, 'GSTDUTYHEAD')}`) || (row.group === 'Duties & Taxes' ? headOf(name) : '');
+    if (head) taxHead.set(row.id, head);
+    const data = {
+      subGroup: parent && !base.has(parent.toLowerCase()) ? parent.slice(0, 120) : '',
+      pan: val(node, 'INCOMETAXNUMBER'), phone: val(node, 'LEDGERMOBILE', 'LEDGERPHONE') || deepVal(node, 'PHONENUMBER'), email: val(node, 'EMAIL'),
+      creditDays: Math.abs(num(val(node, 'BILLCREDITPERIOD'))), creditLimit: Math.abs(paise(val(node, 'CREDITLIMIT'))),
+      account: val(node, 'BANKDETAILS') || deepVal(node, 'ACCOUNTNUMBER'), ifsc: val(node, 'IFSCODE') || deepVal(node, 'IFSCODE'),
+      bank: val(node, 'BANKINGCONFIGBANK', 'BANKBRANCHNAME'), interest: Math.abs(num(deepVal(node, 'INTERESTRATE'))),
+      openBills: lists(node, 'BILLALLOCATIONS.LIST').map((b) => ({ ref: val(b, 'NAME'), date: isoDate(val(b, 'BILLDATE')), amount: -paise(val(b, 'OPENINGBALANCE')) || 0 })).filter((b) => b.amount),
+    };
+    const kept = Object.fromEntries(Object.entries(data).filter(([, v]) => (Array.isArray(v) ? v.length : v)));
+    if (Object.keys(kept).length) extras.set(row.id, kept);
+    if (kid(node, 'CLOSINGBALANCE')) tallyClosing.push({ id: row.id, name: row.name, closing: -paise(val(node, 'CLOSINGBALANCE')) || 0 });
   }
 
-  const items = all(doc, 'STOCKITEM').filter(nameOf).map((node, i) => {
-    const qty = Math.abs(paise(child(node, 'OPENINGBALANCE')) / 100);
-    return {
-      id: `I${i}`, name: nameOf(node).slice(0, 80), unit: (child(node, 'BASEUNITS') || 'Nos').slice(0, 10),
-      stockGroup: child(node, 'PARENT'), openingQty: qty, openingRate: Math.abs(paise(child(node, 'OPENINGRATE'))),
-      hsn: (node.getElementsByTagName('HSNCODE')[0]?.textContent.trim() ?? '').slice(0, 8), gst: 0,
-    };
-  });
+  /* ── other masters ── */
+  for (const n of nodes('UNIT')) {
+    const extra = val(n, 'ADDITIONALUNITS');
+    master('unit', nameOf(n), { formal: val(n, 'ORIGINALNAME'), ...(extra && { base: extra, factor: num(val(n, 'CONVERSION')) }) });
+  }
+  for (const [tag, kind] of [['STOCKGROUP', 'stockgroup'], ['STOCKCATEGORY', 'stockcategory']]) for (const n of nodes(tag)) master(kind, nameOf(n), { under: meaningful(val(n, 'PARENT')) });
+  for (const n of nodes('GODOWN')) if (godownName(nameOf(n))) master('godown', nameOf(n), { under: godownName(val(n, 'PARENT')), address: deep(n, 'ADDRESS').map((a) => a.text).join(', ').slice(0, 300) });
+  for (const n of nodes('COSTCATEGORY')) master('costcategory', nameOf(n));
+  for (const n of nodes('COSTCENTRE')) {
+    const employee = yes(n, 'FORPAYROLL') && !yes(n, 'ISEMPLOYEEGROUP');
+    if (employee) {
+      master('employee', nameOf(n), { code: val(n, 'MAILINGNAME'), designation: val(n, 'DESIGNATION'), joined: isoDate(val(n, 'DATEOFJOIN', 'DATEOFJOINING')), pan: val(n, 'PANNUMBER', 'INCOMETAXNUMBER'), uan: val(n, 'UANNUMBER'), bank: val(n, 'BANKACCOUNTNUMBER', 'BANKDETAILS') });
+    } else master('costcentre', nameOf(n), { category: val(n, 'CATEGORY') });
+  }
+  if (masters.size && [...masters.values()].some((m) => m.kind === 'employee')) warnings.push('Employee aa gaye, par salary (basic/HRA) Employee master me ek baar check karke daalein.');
+  for (const n of nodes('CURRENCY')) {
+    const code = val(n, 'ISOCURRENCYCODE') || val(n, 'MAILINGNAME') || nameOf(n);
+    if (!/^(inr|₹|rs\.?|rupees)$/i.test(code)) master('currency', code, { symbol: nameOf(n), rate: 0 });
+  }
+  const voucherTypes = new Map(nodes('VOUCHERTYPE').map((n) => [nameOf(n).toLowerCase(), val(n, 'PARENT')]));
+  for (const n of nodes('VOUCHERTYPE')) if (!ALL_TYPES.includes(nameOf(n))) master('vouchertype', nameOf(n), { parent: val(n, 'PARENT') });
+  if (nodes('BUDGET').length) warnings.push(`${nodes('BUDGET').length} budget import nahi hue — Budgets master me banayein.`);
+
+  /* ── stock items ── */
+  const items = new Map();
+  const item = (name) => {
+    const key = name.trim().toLowerCase();
+    if (!items.has(key)) items.set(key, { id: newId(), name: name.trim().slice(0, 200), unit: 'Nos', hsn: '', gst: 0, salePrice: 0, purchasePrice: 0, openingQty: 0, openingRate: 0, reorder: 0, stockGroup: '', godown: '', barcode: '' });
+    return items.get(key);
+  };
+  const boms = [];
+  const prices = [];
+  for (const node of nodes('STOCKITEM')) {
+    if (!nameOf(node)) continue;
+    const row = item(nameOf(node));
+    const qty = round3(num(val(node, 'OPENINGBALANCE')));
+    const value = Math.abs(paise(val(node, 'OPENINGVALUE')));
+    const rates = deep(node, 'RATEDETAILS.LIST').map((r) => [val(r, 'GSTRATEDUTYHEAD'), num(val(r, 'GSTRATE'))]).filter(([, r]) => r > 0);
+    const igst = rates.filter(([h]) => headOf(h) === 'igst').at(-1)?.[1];
+    const cgst = rates.filter(([h]) => headOf(h) === 'cgst').at(-1)?.[1];
+    const price = (tag) => Math.abs(paise(val(lists(node, tag).at(-1), 'RATE')));
+    Object.assign(row, {
+      unit: (meaningful(val(node, 'BASEUNITS')) || 'Nos').slice(0, 20),
+      stockGroup: meaningful(val(node, 'PARENT')).slice(0, 120),
+      hsn: deepVal(node, 'HSNCODE').slice(0, 8),
+      gst: Math.min(100, igst ?? (cgst ? cgst * 2 : 0)),
+      openingQty: qty,
+      openingRate: qty && value ? Math.round(value / Math.abs(qty)) : Math.abs(paise(val(node, 'OPENINGRATE'))),
+      salePrice: price('STANDARDPRICELIST.LIST'),
+      purchasePrice: price('STANDARDCOSTLIST.LIST'),
+    });
+    const lots = lists(node, 'BATCHALLOCATIONS.LIST').map((b) => ({ godown: godownName(val(b, 'GODOWNNAME')), batch: batchName(val(b, 'BATCHNAME')), qty: round3(num(val(b, 'OPENINGBALANCE'))), expiry: '' })).filter((l) => l.qty);
+    if (lots.some((l) => l.godown || l.batch)) {
+      const rest = round3(qty - lots.reduce((t, l) => t + l.qty, 0));
+      if (rest) lots.push({ godown: '', batch: '', qty: rest, expiry: '' });
+      row.openingLots = lots;
+    }
+    for (const bom of lists(node, 'MULTICOMPONENTLIST.LIST')) boms.push({ row, bom });
+    for (const level of deep(node, 'FULLPRICELIST.LIST').concat(deep(node, 'PRICELEVELLIST.LIST').filter((p) => val(p, 'PRICELEVEL')))) {
+      const slab = lists(level, 'PRICELEVELLIST.LIST').at(-1);
+      if (slab && val(level, 'PRICELEVEL')) prices.push({ row, level: val(level, 'PRICELEVEL'), rate: Math.abs(paise(val(slab, 'RATE'))), disc: Math.abs(num(val(slab, 'DISCOUNT'))) });
+    }
+  }
+  for (const p of prices) master('pricelist', `${p.level} · ${p.row.name}`, { level: p.level, itemId: p.row.id, rate: p.rate, disc: p.disc });
+  for (const { row, bom } of boms) {
+    const data = { itemId: row.id, qty: Math.abs(num(val(bom, 'COMPONENTBASICQTY'))) || 1 };
+    lists(bom, 'MULTICOMPONENTITEMLIST.LIST').forEach((c, i) => {
+      data[`c${i + 1}`] = item(val(c, 'STOCKITEMNAME')).id;
+      data[`q${i + 1}`] = Math.abs(num(val(c, 'ACTUALQTY')));
+    });
+    master('bom', `${val(bom, 'COMPONENTLISTNAME') || 'BOM'} · ${row.name}`, data);
+  }
+
+  /* ── vouchers ── */
+  const typeOf = (raw) => {
+    for (let t = raw, i = 0; t && i < 10; t = voucherTypes.get(t.toLowerCase()), i += 1) {
+      const known = TYPE_ALIASES[t.toLowerCase()] ?? ALL_TYPES.find((x) => x.toLowerCase() === t.toLowerCase());
+      if (known) return known;
+      if (voucherTypes.get(t.toLowerCase())?.toLowerCase() === t.toLowerCase()) break;
+    }
+    return [...ALL_TYPES].sort((a, b) => b.length - a.length).find((t) => raw.toLowerCase().includes(t.toLowerCase()));
+  };
+
+  const stockLines = (node) => {
+    const out = [];
+    for (const inv of lists(node, 'ALLINVENTORYENTRIES.LIST', 'INVENTORYENTRIES.LIST', 'INVENTORYENTRIESIN.LIST', 'INVENTORYENTRIESOUT.LIST')) {
+      const name = val(inv, 'STOCKITEMNAME');
+      if (!name) continue;
+      const row = item(name);
+      const dir = inv.tag === 'INVENTORYENTRIESIN.LIST' ? 'in' : inv.tag === 'INVENTORYENTRIESOUT.LIST' ? 'out' : yes(inv, 'ISDEEMEDPOSITIVE') ? 'in' : 'out';
+      const batches = lists(inv, 'BATCHALLOCATIONS.LIST');
+      const parts = batches.length ? batches : [inv];
+      for (const part of parts) {
+        const source = parts.length > 1 ? part : inv;
+        out.push({
+          itemId: row.id, name: row.name, hsn: row.hsn, unit: row.unit, gst: row.gst, dir,
+          qty: Math.abs(round3(num(val(source, 'ACTUALQTY', 'BILLEDQTY') || val(inv, 'ACTUALQTY', 'BILLEDQTY')))),
+          rate: Math.abs(paise(val(inv, 'RATE'))), disc: Math.abs(num(val(inv, 'DISCOUNT'))), amount: Math.abs(paise(val(source, 'AMOUNT'))),
+          godown: godownName(val(part, 'GODOWNNAME')), batch: batchName(val(part, 'BATCHNAME')), expiry: isoDate(val(part, 'EXPIRYPERIOD')),
+          track: meaningful(val(part, 'TRACKINGNUMBER')), order: meaningful(val(part, 'ORDERNO')),
+        });
+      }
+    }
+    return out;
+  };
 
   const vouchers = [];
-  const skipped = [];
-  for (const node of all(doc, 'VOUCHER')) {
-    const rawType = node.getAttribute('VCHTYPE') || child(node, 'VOUCHERTYPENAME');
-    const type = TYPES.find((t) => rawType.toLowerCase().includes(t.toLowerCase()));
-    const d = child(node, 'DATE');
-    const lines = [...node.children].filter((c) => ['ALLLEDGERENTRIES.LIST', 'LEDGERENTRIES.LIST'].includes(c.tagName));
-    // Item invoices keep the sales / purchase line under each inventory entry.
-    for (const inv of [...node.children].filter((c) => ['ALLINVENTORYENTRIES.LIST', 'INVENTORYENTRIES.LIST'].includes(c.tagName))) {
-      lines.push(...all(inv, 'ACCOUNTINGALLOCATIONS.LIST'));
-    }
-    const entries = lines
-      .map((l) => ({ name: child(l, 'LEDGERNAME'), amount: -paise(child(l, 'AMOUNT')) }))
-      .filter((e) => e.name && e.amount)
-      .map((e) => ({ ledgerId: ledger(e.name).id, amount: e.amount }));
-    const balanced = entries.length > 1 && entries.reduce((t, e) => t + e.amount, 0) === 0;
-    if (!type || !/^\d{8}$/.test(d) || !balanced || child(node, 'ISCANCELLED') === 'Yes') {
-      skipped.push(`${rawType} ${d} ${child(node, 'VOUCHERNUMBER')}`);
+  const trackNotes = new Map();
+  const pending = [];
+  const counters = new Map();
+  for (const node of nodes('VOUCHER')) {
+    const rawType = val(node, 'VOUCHERTYPENAME') || node.attrs.VCHTYPE || '';
+    const d = isoDate(val(node, 'DATE'));
+    const voucherNo = val(node, 'VOUCHERNUMBER').slice(0, 60);
+    const skip = (why) => skipped.push(`${rawType} | ${d} | ${voucherNo} | ${why}`);
+    if (yes(node, 'ISCANCELLED') || yes(node, 'ISDELETED')) { skip('cancelled'); continue; }
+    const type = typeOf(rawType);
+    if (!type) { skip('ye voucher type support nahi hai'); continue; }
+    if (!d) { skip('tarikh nahi mili'); continue; }
+    const next = (counters.get(type) ?? 0) + 1;
+    counters.set(type, next);
+    const v = { id: newId(), type, date: d, number: Number(voucherNo.match(/\d{1,12}(?!.*\d)/)?.[0]) || next, narration: val(node, 'NARRATION').slice(0, 2000), entries: [], meta: {} };
+    Object.assign(v.meta, Object.fromEntries(Object.entries({
+      voucherNo, voucherType: rawType !== type ? rawType : '', reference: val(node, 'REFERENCE'), refDate: isoDate(val(node, 'REFERENCEDATE')),
+      optional: yes(node, 'ISOPTIONAL'), postDated: yes(node, 'ISPOSTDATED'), irn: val(node, 'IRN'), ackNo: val(node, 'IRNACKNO'),
+    }).filter(([, x]) => x)));
+    const stock = stockLines(node);
+    const partyName = val(node, 'PARTYLEDGERNAME', 'PARTYNAME');
+
+    if (Object.hasOwn(DOC_TYPES, type)) {
+      if (!stock.length) { skip('koi stock item nahi'); continue; }
+      const partyId = partyName ? ledgers.get(partyName.toLowerCase())?.id ?? '' : '';
+      v.doc = { partyId, ref: (stock.find((l) => l.order)?.order || voucherNo).slice(0, 40), lines: stock.map(({ itemId, name, qty, rate, dir, godown, batch, expiry }) => ({ itemId, name, qty, rate, dir, godown, batch, expiry })) };
+      if (type === 'Delivery Note' || type === 'Receipt Note') for (const l of stock) trackNotes.set(`${type}|${l.track || voucherNo}`, v.id);
+      vouchers.push(v);
       continue;
     }
-    vouchers.push({
-      id: `V${vouchers.length}`, type, date: `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`,
-      number: parseInt(child(node, 'VOUCHERNUMBER'), 10) || vouchers.length + 1, narration: child(node, 'NARRATION'), entries,
-      meta: child(node, 'ISOPTIONAL') === 'Yes' ? { optional: true } : {},
-    });
+
+    let lines = lists(node, 'ALLLEDGERENTRIES.LIST');
+    if (!lines.length) lines = lists(node, 'LEDGERENTRIES.LIST');
+    const amountOf = (l) => -paise(val(l, 'AMOUNT')) || 0;
+    // Item invoices keep the sales / purchase ledger under each inventory entry.
+    if (lines.reduce((t, l) => t + amountOf(l), 0) !== 0) {
+      lines = lines.concat(lists(node, 'ALLINVENTORYENTRIES.LIST', 'INVENTORYENTRIES.LIST').flatMap((i) => lists(i, 'ACCOUNTINGALLOCATIONS.LIST')));
+    }
+    const bills = [];
+    const costs = [];
+    for (const l of lines) {
+      const name = val(l, 'LEDGERNAME');
+      const amount = amountOf(l);
+      if (!name || !amount) continue;
+      const ledgerId = ledger(name).id;
+      const same = v.entries.find((e) => e.ledgerId === ledgerId && Math.sign(e.amount) === Math.sign(amount));
+      if (same) same.amount += amount;
+      else v.entries.push({ ledgerId, amount });
+      for (const b of lists(l, 'BILLALLOCATIONS.LIST')) bills.push({ ledgerId, ref: val(b, 'NAME'), type: val(b, 'BILLTYPE'), amount: -paise(val(b, 'AMOUNT')) || 0 });
+      const centres = lists(l, 'CATEGORYALLOCATIONS.LIST').flatMap((c) => lists(c, 'COSTCENTREALLOCATIONS.LIST')).concat(lists(l, 'COSTCENTREALLOCATIONS.LIST'));
+      for (const c of centres) costs.push({ ledgerId, centre: val(c, 'NAME'), amount: -paise(val(c, 'AMOUNT')) || 0 });
+      for (const b of lists(l, 'BANKALLOCATIONS.LIST')) {
+        const cheque = val(b, 'INSTRUMENTNUMBER');
+        const cleared = isoDate(val(b, 'BANKERSDATE'));
+        if (cheque) v.meta.chequeNo = cheque;
+        if (cleared) v.meta.bankDate = cleared;
+      }
+    }
+    if (v.entries.length < 2 || v.entries.reduce((t, e) => t + e.amount, 0) !== 0) { skip(v.entries.length ? 'Dr/Cr barabar nahi' : 'amount zero / entry nahi'); continue; }
+    if (bills.length) Object.assign(v.meta, { bills, billRef: bills[0].ref });
+    if (costs.length) Object.assign(v.meta, { costs, costCentre: costs[0].centre });
+    vouchers.push(v);
+
+    const kindKey = Object.keys(INVOICE_KINDS).find((k) => INVOICE_KINDS[k].type === type);
+    if (kindKey && stock.length) pending.push({ v, kindKey, stock, partyName });
+    else if (stock.length) warnings.push(`${type} ${voucherNo} (${d}): item lines stock me nahi gine gaye.`);
   }
-  return { data: { ledgers: [...ledgers.values()], items, vouchers, masters: [] }, skipped };
+
+  /* Item invoices: GST comes from the tax ledgers actually posted in the voucher. */
+  const byId = new Map([...ledgers.values()].map((l) => [l.id, l]));
+  for (const { v, kindKey, stock, partyName } of pending) {
+    const kind = INVOICE_KINDS[kindKey];
+    const side = kind.partyDr ? 1 : -1;
+    const partyLedger = (partyName && ledgers.get(partyName.toLowerCase())) || byId.get(v.entries.find((e) => Math.sign(e.amount) === side)?.ledgerId);
+    if (!partyLedger) continue;
+    const total = Math.abs(v.entries.filter((e) => e.ledgerId === partyLedger.id).reduce((t, e) => t + e.amount, 0));
+    const lines = stock.map(({ track, order, dir, amount, ...l }) => {
+      const note = track && trackNotes.get(`${kind.stock < 0 ? 'Delivery Note' : 'Receipt Note'}|${track}`);
+      return { ...l, taxable: amount, cgst: 0, sgst: 0, igst: 0, ...(note && { tracked: note }) };
+    });
+    const taxable = lines.reduce((t, l) => t + l.taxable, 0);
+    const tax = { cgst: 0, sgst: 0, igst: 0 };
+    for (const e of v.entries) {
+      const head = taxHead.get(e.ledgerId) || (/gst|tax/i.test(byId.get(e.ledgerId).name) ? headOf(byId.get(e.ledgerId).name) : '');
+      if (head) tax[head] += -side * e.amount;
+    }
+    for (const head of Object.keys(tax)) {
+      const weights = lines.map((l) => l.taxable * (l.gst || 0));
+      const use = weights.some(Boolean) ? weights : lines.map((l) => l.taxable);
+      const sum = use.reduce((a, b) => a + b, 0);
+      let left = tax[head];
+      lines.forEach((l, i) => {
+        l[head] = i === lines.length - 1 || !sum ? left : Math.round((tax[head] * use[i]) / sum);
+        left -= l[head];
+      });
+    }
+    for (const l of lines) if (!l.gst && l.taxable) l.gst = Math.min(100, Math.round(((l.cgst + l.sgst + l.igst) * 100) / l.taxable));
+    const allTracked = lines.every((l) => l.tracked);
+    v.invoice = {
+      kind: kindKey, imported: true, party: { id: partyLedger.id, name: partyLedger.name, gstin: partyLedger.gstin, address: partyLedger.address },
+      ref: (v.meta.reference || v.meta.voucherNo || '').slice(0, 40), tracking: allTracked ? lines[0].tracked : '', interstate: tax.igst !== 0, lines,
+      taxable, ...tax, total, roundOff: total - taxable - tax.cgst - tax.sgst - tax.igst,
+    };
+  }
+
+  const gstOnly = vouchers.filter((v) => !v.invoice && ['Sales', 'Purchase', 'Credit Note', 'Debit Note'].includes(v.type) && v.entries.some((e) => taxHead.has(e.ledgerId))).length;
+  if (gstOnly) warnings.push(`${gstOnly} voucher me GST hai par stock item nahi — ledger balance sahi hai, par GST report me ye nahi ginenge.`);
+  const stockLedgers = [...ledgers.values()].filter((l) => l.opening && /stock.in.hand/i.test(val(nodes('LEDGER').find((n) => nameOf(n).toLowerCase() === l.name.toLowerCase()), 'PARENT')));
+  if (stockLedgers.length && [...items.values()].some((i) => i.openingQty)) warnings.push(`Stock-in-Hand ledger (${stockLedgers.map((l) => l.name).join(', ')}) aur item opening stock dono hain — Balance Sheet me stock do baar na gine, jaanch lein.`);
+  for (const [id, data] of extras) master('ledgerx', id, data);
+  return {
+    data: { ledgers: [...ledgers.values()], items: [...items.values()], masters: [...masters.values()], vouchers },
+    skipped, warnings, tallyClosing,
+  };
 }
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);

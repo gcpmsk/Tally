@@ -5,6 +5,7 @@
 import {
   GROUPS,
   DOC_TYPES,
+  NON_BOOK_TYPES,
   VOUCHER_TYPES,
   amountInWords,
   balanceSheet,
@@ -128,7 +129,7 @@ async function loadBooks() {
   state.ledgers = data.ledgers;
   state.allVouchers = data.vouchers;
   // Optional vouchers, and post-dated ones before their date, stay out of the books.
-  state.vouchers = data.vouchers.filter((v) => !v.meta?.optional && !(v.meta?.postDated && v.date > today()));
+  state.vouchers = data.vouchers.filter((v) => !v.meta?.optional && !NON_BOOK_TYPES.includes(v.type) && !(v.meta?.postDated && v.date > today()));
   Object.assign(state, { masters: data.masters, companies: data.companies, company: data.company, companyId: data.companyId });
   state.items = data.items;
   state.profile = data.profile;
@@ -288,7 +289,7 @@ const voucherTotal = (v) => v.entries.reduce((total, e) => total + Math.max(e.am
 function voucherRows(vouchers) {
   return vouchers.map((v) => [
     showDate(v.date),
-    h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.number}${v.meta?.optional ? ' (Optional)' : ''}${v.meta?.postDated ? ' (Post-dated)' : ''}`),
+    h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.meta?.voucherNo || v.number}${v.meta?.optional ? ' (Optional)' : ''}${v.meta?.postDated ? ' (Post-dated)' : ''}`),
     voucherParticulars(v),
     rupees(voucherTotal(v)),
   ]);
@@ -321,6 +322,8 @@ const HINTS = {
   Receipt: 'Dr = Cash / Bank · Cr = jisse paisa mila',
   Contra: 'Cash aur Bank ke beech transfer',
   Journal: 'Adjustment entry (bina cash / bank)',
+  Memorandum: 'Yaad ke liye entry — books me nahi ginti',
+  'Reversing Journal': 'Scenario entry — books me nahi ginti',
   Sales: 'Dr = Customer ya Cash · Cr = Sales',
   Purchase: 'Dr = Purchase · Cr = Supplier ya Cash',
   'Credit Note': 'Sales return: Dr = Sales · Cr = Customer',
@@ -337,6 +340,8 @@ function freshDraft(type, date = today()) {
     Receipt: [cash, ''],
     Contra: ['', cash],
     Journal: ['', ''],
+    Memorandum: ['', ''],
+    'Reversing Journal': ['', ''],
     Sales: [cash, first('Sales Accounts')],
     Purchase: [first('Purchase Accounts'), cash],
     'Credit Note': [first('Sales Accounts'), ''],
@@ -482,6 +487,11 @@ function viewVoucher(id) {
           if (used.length < 2) throw new Error('Kam se kam ek Dr aur ek Cr line chahiye.');
           if (used.reduce((t, l) => t + signed(l), 0) !== 0) throw new Error('Debit aur Credit barabar hone chahiye.');
 
+          // Imported bill-wise / cost splits no longer apply once the voucher's figures change.
+          const old = draft.id && state.allVouchers.find((v) => v.id === draft.id);
+          const changed = old && JSON.stringify(old.entries.map((e) => [e.ledgerId, e.amount])) !== JSON.stringify(used.map((l) => [l.ledgerId, signed(l)]));
+          if (changed || (draft.meta.bills && draft.meta.billRef !== draft.meta.bills[0]?.ref)) delete draft.meta.bills;
+          if (changed || (draft.meta.costs && draft.meta.costCentre !== draft.meta.costs[0]?.centre)) delete draft.meta.costs;
           const body = {
             type: draft.type,
             date: draft.date,
@@ -665,7 +675,9 @@ function viewDayBook() {
       ),
       printButton(),
     ),
-    table(voucherHeaders, voucherRows([...list].reverse()), {
+    list.length > 500 && !state.filters.all && h('p', { class: 'muted' }, `Naye 500 dikh rahe hain (kul ${list.length}). `,
+      h('button', { class: 'btn small', onclick: () => { state.filters.all = true; render(); } }, 'Sab dikhayein')),
+    table(voucherHeaders, voucherRows([...list].reverse().slice(0, state.filters.all ? list.length : 500)), {
       foot: [['', '', 'Total', rupees(list.reduce((t, v) => t + voucherTotal(v), 0))]],
     }),
   ];
@@ -789,7 +801,7 @@ function viewStatement(id) {
       const against = v.entries.filter((e) => Math.sign(e.amount) !== Math.sign(entry.amount)).map((e) => ledgerName(e.ledgerId));
       rows.push([
         showDate(v.date),
-        h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.number}`),
+        h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.meta?.voucherNo || v.number}`),
         against.join(', '),
         entry.amount > 0 ? rupees(entry.amount) : '',
         entry.amount < 0 ? rupees(-entry.amount) : '',
@@ -802,10 +814,30 @@ function viewStatement(id) {
     h('h2', {}, `${ledger.name} — statement`),
     h('div', { class: 'filters' }, dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), printButton()),
     h('p', {}, `Opening balance: ${formatDrCr(figures.opening)}`),
+    monthlySummary(id, figures.opening, from, to),
     table([col('Tarikh'), col('Voucher'), col('Saamne wala'), num('Debit'), num('Credit'), num('Balance')], rows, {
       foot: [['', '', 'Closing', rupees(figures.debit), rupees(figures.credit), formatDrCr(figures.closing)]],
     }),
   ];
+}
+
+function monthlySummary(id, opening, from, to) {
+  const months = new Map();
+  for (const v of state.vouchers) {
+    if ((from && v.date < from) || (to && v.date > to)) continue;
+    for (const e of v.entries) {
+      if (e.ledgerId !== id) continue;
+      const row = months.get(v.date.slice(0, 7)) ?? [0, 0];
+      row[e.amount > 0 ? 0 : 1] += Math.abs(e.amount);
+      months.set(v.date.slice(0, 7), row);
+    }
+  }
+  let running = opening;
+  return h('details', {}, h('summary', {}, 'Monthly Summary'),
+    table([col('Mahina'), num('Debit'), num('Credit'), num('Closing')], [...months].sort().map(([month, [dr, cr]]) => {
+      running += dr - cr;
+      return [month.split('-').reverse().join('-'), rupees(dr), rupees(cr), formatDrCr(running)];
+    })));
 }
 
 /* ── reports ─────────────────────────────────────────────── */
@@ -819,17 +851,30 @@ const REPORTS = {
   outstanding: 'Outstanding',
 };
 
+/** Rows gathered under their group, as Tally shows them; open a group to drill down. */
+function groupBlocks(rows, keys, head) {
+  const groups = new Map();
+  for (const r of rows) {
+    if (!groups.has(r.group)) groups.set(r.group, []);
+    groups.get(r.group).push(r);
+  }
+  const link = (name) => {
+    const found = state.ledgers.find((l) => l.name === name);
+    return found ? h('a', { href: `#ledger/${found.id}` }, name) : name;
+  };
+  return [...groups].map(([group, list]) => h('details', { class: 'group', open: !!state.filters.detailed },
+    h('summary', {}, h('strong', {}, group), h('span', { class: 'group-total' }, keys.map((k) => {
+      const total = list.reduce((t, r) => t + r[k], 0);
+      return h('span', {}, total ? rupees(total) : '');
+    }))),
+    table(head, list.map((r) => [link(r.name), ...keys.map((k) => (r[k] ? rupees(r[k]) : ''))]))));
+}
+
+const detailToggle = () => h('button', { class: 'btn small', onclick: () => { state.filters.detailed = !state.filters.detailed; render(); } }, state.filters.detailed ? 'Condensed (Alt+F1)' : 'Detailed (Alt+F1)');
+
 function sideTable(title, rows, totalLabel, total) {
-  return h(
-    'div',
-    {},
-    h('h3', {}, title),
-    table(
-      [col('Ledger'), num('Amount')],
-      rows.map((r) => [h('div', {}, r.name, h('div', { class: 'muted small' }, r.group)), rupees(r.amount)]),
-      { foot: [[totalLabel, rupees(total)]] },
-    ),
-  );
+  return h('div', {}, h('h3', {}, title), groupBlocks(rows, ['amount'], [col('Ledger'), num('Amount')]),
+    h('p', { class: 'result' }, `${totalLabel}: ${rupees(total)}`));
 }
 
 function viewReports(kind = 'trial') {
@@ -864,11 +909,8 @@ function viewReports(kind = 'trial') {
   } else {
     const tb = trialBalance(state.ledgers, state.vouchers, to, state.items);
     body = [
-      table(
-        [col('Ledger'), col('Group'), num('Debit'), num('Credit')],
-        tb.rows.map((r) => [r.name, r.group, r.dr ? rupees(r.dr) : '', r.cr ? rupees(r.cr) : '']),
-        { foot: [['Total', '', rupees(tb.totalDr), rupees(tb.totalCr)]] },
-      ),
+      groupBlocks(tb.rows, ['dr', 'cr'], [col('Ledger'), num('Debit'), num('Credit')]),
+      h('p', { class: 'result' }, `Total Debit: ${rupees(tb.totalDr)} · Total Credit: ${rupees(tb.totalCr)}`),
       tb.difference !== 0 &&
         h('p', { class: 'error' }, `Opening balances me ${rupees(Math.abs(tb.difference))} ka farak hai — ledgers ke opening balance check karein.`),
     ];
@@ -881,7 +923,7 @@ function viewReports(kind = 'trial') {
       Object.entries(REPORTS).map(([key, label]) => h('a', { class: `tab${key === kind ? ' active' : ''}`, href: `#reports/${key}` }, label)),
     ),
     h('h2', {}, REPORTS[kind] ?? REPORTS.trial),
-    h('div', { class: 'filters' }, ['pl', 'stock', 'gst'].includes(kind) && dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), printButton()),
+    h('div', { class: 'filters' }, ['pl', 'stock', 'gst'].includes(kind) && dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), ['pl', 'bs', 'trial'].includes(kind) && detailToggle(), printButton()),
     body,
   ];
 }
@@ -965,6 +1007,12 @@ window.addEventListener('hashchange', () => {
 });
 
 window.addEventListener('keydown', (event) => {
+  if (state.user && event.altKey && event.key === 'F1') {
+    event.preventDefault();
+    state.filters.detailed = !state.filters.detailed;
+    render();
+    return;
+  }
   classic.keys(event);
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   const type = SHORTCUTS[event.key];

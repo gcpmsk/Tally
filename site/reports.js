@@ -120,10 +120,10 @@ export function moreReports(ui, masters) {
 
   function costCentres(p) {
     const map = new Map();
-    for (const v of state.vouchers.filter((x) => x.meta?.costCentre && inRange(x, p))) {
-      for (const e of v.entries) {
+    for (const v of state.vouchers.filter((x) => (x.meta?.costs || x.meta?.costCentre) && inRange(x, p))) {
+      for (const e of v.meta.costs ?? v.entries) {
         const l = ledger(e.ledgerId);
-        if (['income', 'expense'].includes(GROUPS[l?.group]?.nature)) tally(map, `${v.meta.costCentre}\u0000${l.name}`, e.amount);
+        if (['income', 'expense'].includes(GROUPS[l?.group]?.nature)) tally(map, `${e.centre ?? v.meta.costCentre}\u0000${l.name}`, e.amount);
       }
     }
     return grid('cost-centre', ['Cost Centre', 'Ledger', 'Amount'], [...map].sort().map(([k, a]) => [...k.split('\u0000'), formatDrCr(a)]));
@@ -139,11 +139,16 @@ export function moreReports(ui, masters) {
   function bills({ to }) {
     const asOf = to || today();
     const map = new Map();
+    for (const l of state.ledgers) {
+      for (const b of extra('ledgerx', l.id).openBills ?? []) map.set(`${l.id}\u0000${b.ref}`, { l, ref: b.ref, date: b.date || asOf, amount: b.amount });
+    }
     for (const v of state.vouchers.filter((x) => x.date <= asOf)) {
-      for (const e of v.entries) {
+      // Tally bill-wise allocations, when present, say exactly which bill each rupee belongs to.
+      const allocated = new Set((v.meta?.bills ?? []).map((b) => b.ledgerId));
+      for (const e of [...(v.meta?.bills ?? []), ...v.entries.filter((x) => !allocated.has(x.ledgerId))]) {
         const l = ledger(e.ledgerId);
         if (!['Sundry Debtors', 'Sundry Creditors'].includes(l?.group)) continue;
-        const ref = v.meta?.billRef || v.invoice?.ref || (v.invoice ? `${v.type} #${v.number}` : 'On Account');
+        const ref = e.ref || (!v.meta?.bills && v.meta?.billRef) || v.invoice?.ref || (v.invoice ? `${v.type} #${v.number}` : 'On Account');
         const key = `${l.id}\u0000${ref}`;
         const row = map.get(key) ?? { l, ref, date: v.date, amount: 0 };
         row.amount += e.amount;
@@ -275,12 +280,12 @@ export function moreReports(ui, masters) {
 
   const payrolls = (p) => state.vouchers.filter((v) => v.meta?.payroll && inRange(v, p));
 
-  const paySheet = (p) => grid('pay-sheet', ['Mahina', 'Employee', 'Basic', 'HRA', 'Other', 'Gross', 'PF', 'ESI', 'PT', 'Net', 'Employer PF', 'Employer ESI'],
-    payrolls(p).flatMap((v) => v.meta.payroll.rows.map((r) => [v.meta.payroll.month, r.name, ...['basic', 'hra', 'other', 'gross', 'pf', 'esi', 'pt', 'net', 'employerPf', 'employerEsi'].map((k) => ({ p: r[k] }))])));
+  const paySheet = (p) => grid('pay-sheet', ['Mahina', 'Employee', 'Basic', 'HRA', 'Other', 'Gross', 'PF', 'ESI', 'PT', 'TDS', 'Net', 'Employer PF', 'Employer ESI'],
+    payrolls(p).flatMap((v) => v.meta.payroll.rows.map((r) => [v.meta.payroll.month, r.name, ...['basic', 'hra', 'other', 'gross', 'pf', 'esi', 'pt', 'tds', 'net', 'employerPf', 'employerEsi'].map((k) => ({ p: r[k] }))])));
 
   const paySlips = (p) => payrolls(p).flatMap((v) => v.meta.payroll.rows.map((r) => h('article', { class: 'card invoice letter' },
     h('h3', {}, `Pay Slip — ${v.meta.payroll.month}`), h('strong', {}, state.company), h('p', {}, r.name),
-    table([col('Head'), num('Amount')], [['Basic', rupees(r.basic)], ['HRA', rupees(r.hra)], ['Other', rupees(r.other)], ['Less: PF', rupees(r.pf)], ['Less: ESI', rupees(r.esi)], ['Less: PT', rupees(r.pt)]], { foot: [['Net pay', rupees(r.net)]] }),
+    table([col('Head'), num('Amount')], [['Basic', rupees(r.basic)], ['HRA', rupees(r.hra)], ['Other', rupees(r.other)], ['Less: PF', rupees(r.pf)], ['Less: ESI', rupees(r.esi)], ['Less: PT', rupees(r.pt)], ['Less: TDS', rupees(r.tds ?? 0)]], { foot: [['Net pay', rupees(r.net)]] }),
     h('p', {}, amountInWords(r.net)))));
 
   /* ── exceptions ── */
@@ -313,8 +318,18 @@ export function moreReports(ui, masters) {
       chart('Sales trend', ['Sales']), chart('Purchase trend', ['Purchase'])];
   }
 
+  function statistics(p) {
+    const count = (list, key) => {
+      const map = new Map();
+      for (const x of list) tally(map, x[key], 1);
+      return [...map].sort();
+    };
+    return [h('h3', {}, 'Vouchers'), grid('statistics-vouchers', ['Voucher type', 'Ginti'], count(state.allVouchers.filter((v) => inRange(v, p)), 'type')),
+      h('h3', {}, 'Masters'), grid('statistics-masters', ['Master', 'Ginti'], [['Ledgers', state.ledgers.length], ['Stock Items', state.items.length], ...count(state.masters.filter((m) => !['ledgerx', 'itemx'].includes(m.kind)), 'kind')])];
+  }
+
   const LIST = [
-    ['Dashboard', [['dashboard', 'Dashboard', dashboard]]],
+    ['Dashboard', [['dashboard', 'Dashboard', dashboard], ['statistics', 'Statistics', statistics]]],
     ['Account Books', [
       ['cashbank', 'Cash / Bank Book', (p) => book(['Cash-in-Hand', 'Bank Accounts', 'Bank OD A/c'], p)],
       ['groups', 'Group Summary', groupSummary],

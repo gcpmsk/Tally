@@ -99,14 +99,16 @@ export function businessViews(ui) {
             stockGroup: v.stockGroup,
             godown: v.godown,
             barcode: v.barcode,
+            // Godown / batch split of the opening stock stays while its total is unchanged.
+            openingLots: item && Number(v.openingQty) === item.openingQty ? item.openingLots : undefined,
           });
           await loadBooks();
           dialog.close();
           toast('Item save ho gaya.');
           render();
         },
-        input('Naam', 'name', item?.name, { required: true, maxlength: 80 }),
-        h('div', { class: 'row' }, input('Unit', 'unit', item?.unit ?? 'Nos', { maxlength: 10 }), input('HSN / SAC', 'hsn', item?.hsn, { maxlength: 8 })),
+        input('Naam', 'name', item?.name, { required: true, maxlength: 200 }),
+        h('div', { class: 'row' }, input('Unit', 'unit', item?.unit ?? 'Nos', { maxlength: 20 }), input('HSN / SAC', 'hsn', item?.hsn, { maxlength: 8 })),
         input('GST %', 'gst', item?.gst ?? 18, { inputmode: 'decimal' }),
         h('div', { class: 'row' }, input('Sale rate', 'salePrice', plain(item?.salePrice)), input('Purchase rate', 'purchasePrice', plain(item?.purchasePrice))),
         h('div', { class: 'row' }, input('Opening qty', 'openingQty', item?.openingQty), input('Opening rate (cost)', 'openingRate', plain(item?.openingRate))),
@@ -398,7 +400,7 @@ export function businessViews(ui) {
             foot: [
               foot('Taxable', inv.taxable),
               ...taxHeads.map(([label, key]) => foot(label, inv[key])),
-              inv.roundOff ? foot('Round off', inv.roundOff) : null,
+              inv.roundOff ? foot(inv.imported ? 'Other charges / Round off' : 'Round off', inv.roundOff) : null,
               foot('TOTAL', inv.total),
             ].filter(Boolean),
           },

@@ -68,18 +68,20 @@ export const INVOICE_KINDS = {
 export const GSTIN_PATTERN = /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/;
 
 /** GST totals for invoice lines. qty may have 3 decimals; rate is in paise. */
-export function computeInvoice(lines, interstate = false) {
+export function computeInvoice(lines, interstate = false, reverse = false) {
   const out = lines.map((l) => {
     const taxable = Math.round(Math.round(l.qty * l.rate) * (1 - (l.disc || 0) / 100));
     const half = interstate ? 0 : Math.round((taxable * l.gst) / 200);
     const igst = interstate ? Math.round((taxable * l.gst) / 100) : 0;
-    return { ...l, taxable, cgst: half, sgst: half, igst };
+    const cess = Math.round((taxable * (l.cessRate || 0)) / 100);
+    return { ...l, taxable, cgst: half, sgst: half, igst, cess };
   });
   const add = (key) => out.reduce((t, l) => t + l[key], 0);
-  const [taxable, cgst, sgst, igst] = ['taxable', 'cgst', 'sgst', 'igst'].map(add);
-  const exact = taxable + cgst + sgst + igst;
+  const [taxable, cgst, sgst, igst, cess] = ['taxable', 'cgst', 'sgst', 'igst', 'cess'].map(add);
+  // Under reverse charge the buyer pays the tax to the government, not to the seller.
+  const exact = reverse ? taxable : taxable + cgst + sgst + igst + cess;
   const total = Math.round(exact / 100) * 100; // invoices are rounded to the rupee
-  return { lines: out, taxable, cgst, sgst, igst, roundOff: total - exact, total };
+  return { lines: out, taxable, cgst, sgst, igst, cess, roundOff: total - exact, total };
 }
 
 const round3 = (n) => Math.round(n * 1000) / 1000;
@@ -163,8 +165,8 @@ export function stockSummary(items, vouchers, { from = '', to = '' } = {}) {
 
 /** GST from item invoices; returns reduce the figures they reverse. */
 export function gstSummary(vouchers, { from = '', to = '' } = {}) {
-  const zero = () => ({ taxable: 0, cgst: 0, sgst: 0, igst: 0, total: 0 });
-  const result = { outward: zero(), inward: zero(), rows: [], hsn: [] };
+  const zero = () => ({ taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0, total: 0 });
+  const result = { outward: zero(), inward: zero(), rcm: zero(), rows: [], hsn: [] };
   const hsn = new Map();
   for (const v of vouchers) {
     if (!v.invoice || (from && v.date < from) || (to && v.date > to)) continue;
@@ -173,7 +175,12 @@ export function gstSummary(vouchers, { from = '', to = '' } = {}) {
     const outward = kind.tax === 'Output';
     const sign = inv.kind === 'credit_note' || inv.kind === 'debit_note' ? -1 : 1;
     const target = outward ? result.outward : result.inward;
-    for (const key of Object.keys(target)) target[key] += sign * inv[key];
+    for (const key of Object.keys(target)) {
+      const isTax = key !== 'taxable' && key !== 'total';
+      if (isTax && ((outward && inv.reverse) || (!outward && inv.noItc))) continue;
+      target[key] += sign * (inv[key] || 0);
+    }
+    if (!outward && inv.reverse) for (const key of Object.keys(target)) result.rcm[key] += sign * (inv[key] || 0);
     result.rows.push({ voucher: v, sign, outward });
     if (!outward) continue;
     for (const l of inv.lines) {
@@ -187,7 +194,8 @@ export function gstSummary(vouchers, { from = '', to = '' } = {}) {
   }
   result.hsn = [...hsn.values()];
   const tax = (t) => t.cgst + t.sgst + t.igst;
-  result.netPayable = tax(result.outward) - tax(result.inward);
+  result.netPayable = tax(result.outward) + tax(result.rcm) - tax(result.inward);
+  result.netCess = result.outward.cess + result.rcm.cess - result.inward.cess;
   return result;
 }
 

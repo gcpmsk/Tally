@@ -205,6 +205,8 @@ export function fromTallyXml(sources, newId = () => crypto.randomUUID()) {
     const rates = deep(node, 'RATEDETAILS.LIST').map((r) => [val(r, 'GSTRATEDUTYHEAD'), num(val(r, 'GSTRATE'))]).filter(([, r]) => r > 0);
     const igst = rates.filter(([h]) => headOf(h) === 'igst').at(-1)?.[1];
     const cgst = rates.filter(([h]) => headOf(h) === 'cgst').at(-1)?.[1];
+    const cess = rates.filter(([h]) => /^cess$/i.test(h)).at(-1)?.[1];
+    if (cess) row.cessRate = cess;
     const price = (tag) => Math.abs(paise(val(lists(node, tag).at(-1), 'RATE')));
     Object.assign(row, {
       unit: (meaningful(val(node, 'BASEUNITS')) || 'Nos').slice(0, 20),
@@ -541,7 +543,9 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
     ...unused('godown', items.flatMap((i) => [i.godown, ...(i.openingLots ?? []).map((l) => l.godown)])).map((n) => master('GODOWN', n, tag('PARENT', of('godown').find((m) => m.name === n)?.data.under))),
     ...items.map((i) => {
       const lots = (i.openingLots ?? []).map((l) => list('BATCHALLOCATIONS', `${tag('GODOWNNAME', l.godown || 'Main Location')}${tag('BATCHNAME', l.batch || 'Primary Batch')}<OPENINGBALANCE>${l.qty} ${esc(i.unit)}</OPENINGBALANCE>`)).join('');
-      const gst = i.gst || i.hsn ? list('GSTDETAILS', `${tag('HSNCODE', i.hsn)}${list('STATEWISEDETAILS', list('RATEDETAILS', `<GSTRATEDUTYHEAD>IGST</GSTRATEDUTYHEAD><GSTRATE>${i.gst}</GSTRATE>`))}`) : '';
+      const rate = (head, value) => list('RATEDETAILS', `<GSTRATEDUTYHEAD>${head}</GSTRATEDUTYHEAD><GSTRATE>${value}</GSTRATE>`);
+      const rates = rate('IGST', i.gst) + (i.cessRate ? rate('Cess', i.cessRate) : '');
+      const gst = i.gst || i.hsn ? list('GSTDETAILS', `${tag('HSNCODE', i.hsn)}${list('STATEWISEDETAILS', rates)}`) : '';
       return master('STOCKITEM', i.name, `${tag('PARENT', i.stockGroup)}${tag('BASEUNITS', i.unit)}<OPENINGBALANCE>${i.openingQty} ${esc(i.unit)}</OPENINGBALANCE><OPENINGRATE>${fixed(i.openingRate)}/${esc(i.unit)}</OPENINGRATE><OPENINGVALUE>${amount(Math.round(i.openingQty * i.openingRate))}</OPENINGVALUE>${gst}${lots}${itemMore(i)}`);
     }),
     ...of('costcategory').map((c) => master('COSTCATEGORY', c.name, '')),

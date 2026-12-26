@@ -1,5 +1,6 @@
 /** "Display More Reports": books, inventory, statutory, payroll and exception reports. */
 import { DOC_TYPES, GROUPS, balances, formatDrCr, formatMoney, movements, outstanding, profitAndLoss, stockSummary, amountInWords } from './books.js';
+import { addedReports } from './more.js';
 
 export function moreReports(ui, masters) {
   const { state, h, table, col, num, rupees, showDate, today, toast, api, run, loadBooks, render, fyStart, csvButton, download } = ui;
@@ -366,6 +367,7 @@ export function moreReports(ui, masters) {
       ['stockvouchers', 'Inventory Vouchers Register', (p) => grid('stock-vouchers', ['Tarikh', 'Voucher', 'Ref', 'Items'], state.vouchers.filter((v) => Object.hasOwn(DOC_TYPES, v.type) && inRange(v, p)).map((v) => [showDate(v.date), h('a', { href: `#doc/edit/${v.id}` }, `${v.type} #${v.number}`), v.doc.ref, v.doc.lines.map((l) => `${l.name} × ${l.qty}`).join(', ')]))],
     ]],
     ['Statutory & Payroll', [['tds', 'TDS / TCS Report', tds], ['paysheet', 'Pay Sheet / PF / ESI', paySheet], ['payslips', 'Pay Slips', paySlips], ['tds26q', 'TDS 26Q working', tds26q], ['tds24q', 'TDS 24Q working', tds24q]]],
+    ...addedReports({ ...ui, grid, inRange }),
     ['Exception Reports', [['negative', 'Negative Stock / Cash / Credit', negative], ['optional', 'Optional Vouchers', () => parked('optional')], ['postdated', 'Post-dated Vouchers', () => parked('postDated')]]],
   ];
 

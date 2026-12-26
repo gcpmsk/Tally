@@ -139,12 +139,12 @@ export function toolViews(ui) {
     const i = v.invoice;
     if (!state.profile.gstin || !i.party.gstin) throw new Error('Company aur party dono ka GSTIN chahiye (e-invoice B2B ke liye).');
     return [{
-      Version: '1.1', TranDtls: { TaxSch: 'GST', SupTyp: 'B2B' },
+      Version: '1.1', TranDtls: { TaxSch: 'GST', SupTyp: 'B2B', RegRev: i.reverse ? 'Y' : 'N' },
       DocDtls: { Typ: i.kind === 'credit_note' ? 'CRN' : 'INV', No: String(v.number), Dt: ddmmyyyy(v.date) },
       SellerDtls: seller(),
       BuyerDtls: { Gstin: i.party.gstin, LglNm: i.party.name, Pos: stcd(i.party.gstin), Addr1: i.party.address || '-', Loc: i.party.address || '-', Pin: pin(i.party.address), Stcd: stcd(i.party.gstin) },
-      ItemList: i.lines.map((l, n) => ({ SlNo: String(n + 1), PrdDesc: l.name, IsServc: l.hsn.startsWith('99') ? 'Y' : 'N', HsnCd: l.hsn, Qty: l.qty, Unit: l.unit.toUpperCase().slice(0, 3), UnitPrice: r2(l.rate), TotAmt: r2(l.qty * l.rate), Discount: r2(l.qty * l.rate - l.taxable), AssAmt: r2(l.taxable), GstRt: l.gst, CgstAmt: r2(l.cgst), SgstAmt: r2(l.sgst), IgstAmt: r2(l.igst), TotItemVal: r2(l.taxable + l.cgst + l.sgst + l.igst) })),
-      ValDtls: { AssVal: r2(i.taxable), CgstVal: r2(i.cgst), SgstVal: r2(i.sgst), IgstVal: r2(i.igst), RndOffAmt: r2(i.roundOff), TotInvVal: r2(i.total) },
+      ItemList: i.lines.map((l, n) => ({ SlNo: String(n + 1), PrdDesc: l.name, IsServc: l.hsn.startsWith('99') ? 'Y' : 'N', HsnCd: l.hsn, Qty: l.qty, Unit: l.unit.toUpperCase().slice(0, 3), UnitPrice: r2(l.rate), TotAmt: r2(l.qty * l.rate), Discount: r2(l.qty * l.rate - l.taxable), AssAmt: r2(l.taxable), GstRt: l.gst, CgstAmt: r2(l.cgst), SgstAmt: r2(l.sgst), IgstAmt: r2(l.igst), CesRt: l.cessRate || 0, CesAmt: r2(l.cess || 0), TotItemVal: r2(l.taxable + l.cgst + l.sgst + l.igst + (l.cess || 0)) })),
+      ValDtls: { AssVal: r2(i.taxable), CgstVal: r2(i.cgst), SgstVal: r2(i.sgst), IgstVal: r2(i.igst), CesVal: r2(i.cess || 0), RndOffAmt: r2(i.roundOff), TotInvVal: r2(i.total) },
     }];
   }
 
@@ -154,9 +154,9 @@ export function toolViews(ui) {
       userGstin: state.profile.gstin, supplyType: 'O', subSupplyType: 1, docType: 'INV', docNo: String(v.number), docDate: ddmmyyyy(v.date),
       fromGstin: state.profile.gstin, fromTrdName: state.company, fromPincode: pin(state.profile.address), fromStateCode: Number(stcd(state.profile.gstin)),
       toGstin: i.party.gstin || 'URP', toTrdName: i.party.name, toPincode: pin(i.party.address), toStateCode: Number(stcd(i.party.gstin || state.profile.gstin)),
-      totalValue: r2(i.taxable), cgstValue: r2(i.cgst), sgstValue: r2(i.sgst), igstValue: r2(i.igst), totInvValue: r2(i.total),
+      totalValue: r2(i.taxable), cgstValue: r2(i.cgst), sgstValue: r2(i.sgst), igstValue: r2(i.igst), cessValue: r2(i.cess || 0), totInvValue: r2(i.total),
       transMode: 1, transDistance: Number(v.meta?.distance || 0), vehicleNo: v.meta?.vehicle || '',
-      itemList: i.lines.map((l, n) => ({ itemNo: n + 1, productName: l.name, hsnCode: Number(l.hsn), quantity: l.qty, qtyUnit: l.unit.toUpperCase().slice(0, 3), taxableAmount: r2(l.taxable), sgstRate: i.interstate ? 0 : l.gst / 2, cgstRate: i.interstate ? 0 : l.gst / 2, igstRate: i.interstate ? l.gst : 0 })),
+      itemList: i.lines.map((l, n) => ({ itemNo: n + 1, productName: l.name, hsnCode: Number(l.hsn), quantity: l.qty, qtyUnit: l.unit.toUpperCase().slice(0, 3), taxableAmount: r2(l.taxable), cessRate: l.cessRate || 0, sgstRate: i.interstate ? 0 : l.gst / 2, cgstRate: i.interstate ? 0 : l.gst / 2, igstRate: i.interstate ? l.gst : 0 })),
     }] };
   }
 
@@ -173,12 +173,12 @@ export function toolViews(ui) {
     const month = h('input', { type: 'month', value: today().slice(0, 7) });
     const make = () => {
       const list = gstDocs().filter((v) => v.date.startsWith(month.value));
-      const item = (l, sign = 1) => ({ rt: l.gst, txval: r2(sign * l.taxable), iamt: r2(sign * l.igst), camt: r2(sign * l.cgst), samt: r2(sign * l.sgst) });
+      const item = (l, sign = 1) => ({ rt: l.gst, txval: r2(sign * l.taxable), iamt: r2(sign * l.igst), camt: r2(sign * l.cgst), samt: r2(sign * l.sgst), csamt: r2(sign * (l.cess || 0)) });
       const b2b = new Map();
       const cdnr = new Map();
       const b2cs = new Map();
       const hsn = new Map();
-      const sum = (map, key, base, row) => { const t = map.get(key) ?? { ...base, txval: 0, iamt: 0, camt: 0, samt: 0, qty: 0 }; for (const k of ['txval', 'iamt', 'camt', 'samt', 'qty']) t[k] = Math.round((t[k] + (row[k] || 0)) * 100) / 100; map.set(key, t); };
+      const sum = (map, key, base, row) => { const t = map.get(key) ?? { ...base, txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0, qty: 0 }; for (const k of ['txval', 'iamt', 'camt', 'samt', 'csamt', 'qty']) t[k] = Math.round((t[k] + (row[k] || 0)) * 100) / 100; map.set(key, t); };
       for (const v of list) {
         const i = v.invoice;
         const sign = i.kind === 'credit_note' ? -1 : 1;
@@ -187,7 +187,7 @@ export function toolViews(ui) {
           const map = sign > 0 ? b2b : cdnr;
           const list2 = map.get(i.party.gstin) ?? [];
           const itms = i.lines.map((l, n) => ({ num: n + 1, itm_det: item(l) }));
-          list2.push(sign > 0 ? { inum: String(v.number), idt: ddmmyyyy(v.date).replaceAll('/', '-'), val: r2(i.total), pos: stcd(i.party.gstin), rchrg: 'N', inv_typ: 'R', itms } : { nt_num: String(v.number), nt_dt: ddmmyyyy(v.date).replaceAll('/', '-'), ntty: 'C', val: r2(i.total), pos: stcd(i.party.gstin), itms });
+          list2.push(sign > 0 ? { inum: String(v.number), idt: ddmmyyyy(v.date).replaceAll('/', '-'), val: r2(i.total), pos: stcd(i.party.gstin), rchrg: i.reverse ? 'Y' : 'N', inv_typ: 'R', itms } : { nt_num: String(v.number), nt_dt: ddmmyyyy(v.date).replaceAll('/', '-'), ntty: 'C', val: r2(i.total), pos: stcd(i.party.gstin), itms });
           map.set(i.party.gstin, list2);
         } else for (const l of i.lines) sum(b2cs, `${l.gst}|${i.interstate}`, { rt: l.gst, sply_ty: i.interstate ? 'INTER' : 'INTRA', pos: stcd(state.profile.gstin), typ: 'OE' }, item(l, sign));
       }

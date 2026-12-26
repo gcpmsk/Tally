@@ -7,6 +7,7 @@ export function extraViews(ui, masters) {
   const { state, h, field, table, col, num, rupees, showDate, today, toast, api, run, loadBooks, render, download } = ui;
 
   let cart = [];
+  let mode = 'Cash';
   let receipt = null;
   let matched = null;
   let month = '';
@@ -23,7 +24,10 @@ export function extraViews(ui, masters) {
     if (!item) return toast('Item nahi mila.', 'bad');
     const line = cart.find((l) => l.itemId === item.id);
     if (line) line.qty += 1;
-    else cart.push({ itemId: item.id, qty: 1, rate: item.salePrice || 0, disc: 0, gst: item.gst || 0 });
+    else {
+      const composition = state.masters.find((m) => m.kind === 'gstsetup')?.data.composition;
+      cart.push({ itemId: item.id, qty: 1, rate: item.salePrice || 0, disc: 0, gst: composition ? 0 : item.gst || 0, cessRate: composition ? 0 : item.cessRate || 0 });
+    }
     receipt = null;
     render();
   }
@@ -32,11 +36,11 @@ export function extraViews(ui, masters) {
     const totals = computeInvoice(cart, false);
     const name = (id) => state.items.find((i) => i.id === id)?.name ?? '?';
     const change = h('p', { class: 'result' }, '');
-    const save = button('Bill banayein (cash)', () => run(save, async () => {
+    const save = button('Bill banayein', () => run(save, async () => {
       if (!cart.length) throw new Error('Pehle item jodein.');
-      const cash = state.ledgers.find((l) => l.group === 'Cash-in-Hand');
-      if (!cash) throw new Error('Cash ledger banayein.');
-      await api('POST', 'invoices', { kind: 'sales', date: today(), partyId: cash.id, lines: cart, interstate: false, narration: 'POS', ref: '', tracking: '' });
+      const cash = state.ledgers.find((l) => l.group === (mode === 'Cash' ? 'Cash-in-Hand' : 'Bank Accounts'));
+      if (!cash) throw new Error(mode === 'Cash' ? 'Cash ledger banayein.' : 'Bank ledger banayein.');
+      await api('POST', 'invoices', { kind: 'sales', date: today(), partyId: cash.id, lines: cart, interstate: false, narration: `POS ${mode}`, ref: '', tracking: '', pos: mode });
       receipt = { lines: cart.map((l) => ({ ...l, name: name(l.itemId) })), totals };
       cart = [];
       await loadBooks();
@@ -53,10 +57,12 @@ export function extraViews(ui, masters) {
         rupees(l.rate), `${l.gst}%`, button('×', () => { cart.splice(n, 1); render(); }, 'btn icon')])),
       h('p', { class: 'result' }, `Total: ${rupees(totals.total)}`),
       field('Cash mila', { inputmode: 'decimal', oninput: (e) => { const paid = toPaise(e.target.value || '0'); change.textContent = paid >= totals.total && totals.total ? `Wapas dein: ${rupees(paid - totals.total)}` : ''; } }),
-      change, save,
+      change,
+      h('label', { class: 'field' }, h('span', {}, 'Payment'), h('select', { value: mode, onchange: (e) => (mode = e.target.value) }, ['Cash', 'Card', 'UPI'].map((m) => h('option', { value: m }, m)))),
+      save,
       receipt && h('article', { class: 'card invoice receipt' }, h('strong', {}, state.company), h('div', { class: 'small' }, showDate(today())),
         table([col('Item'), num('Qty'), num('Amount')], receipt.lines.map((l) => [l.name, l.qty, rupees(Math.round(l.qty * l.rate))]),
-          { foot: [['GST', '', rupees(receipt.totals.cgst + receipt.totals.sgst)], ['TOTAL', '', rupees(receipt.totals.total)]] }),
+          { foot: [['GST', '', rupees(receipt.totals.cgst + receipt.totals.sgst + receipt.totals.cess)], ['TOTAL', '', rupees(receipt.totals.total)]] }),
         button('Receipt print', () => window.print())),
     ];
   }

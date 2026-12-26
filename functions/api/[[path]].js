@@ -472,12 +472,15 @@ const isMoney = (n) => Number.isSafeInteger(n) && n >= 0 && n <= MAX_PAISE;
 const isQty = (n) => Number.isFinite(n) && n >= 0 && n <= 1e9 && Math.abs(n * 1000 - Math.round(n * 1000)) < 1e-4;
 const isPercent = (n) => Number.isFinite(n) && n >= 0 && n <= 100;
 
+const isCess = (n) => Number.isFinite(n) && n >= 0 && n <= 400;
+
 function itemInput(body) {
   const name = text(body.name, 'Item ka naam', { max: 200 });
   const data = {
     unit: text(body.unit ?? 'Nos', 'Unit', { max: 20 }),
     hsn: text(body.hsn ?? '', 'HSN', { min: 0, max: 8 }),
     gst: body.gst ?? 0,
+    cessRate: body.cessRate ?? 0,
     salePrice: body.salePrice ?? 0,
     purchasePrice: body.purchasePrice ?? 0,
     openingQty: body.openingQty ?? 0,
@@ -488,6 +491,7 @@ function itemInput(body) {
     barcode: text(body.barcode ?? '', 'Barcode', { min: 0, max: 40 }),
   };
   if (!isPercent(data.gst)) fail(400, 'GST % galat hai.');
+  if (!isCess(data.cessRate)) fail(400, 'Cess % galat hai.');
   if (![data.salePrice, data.purchasePrice, data.openingRate].every(isMoney)) fail(400, 'Rate galat hai.');
   if (!isQty(Math.abs(data.openingQty)) || !isQty(data.reorder)) fail(400, 'Quantity galat hai.');
   if (Array.isArray(body.openingLots) && body.openingLots.length) {
@@ -543,7 +547,7 @@ async function deleteItem({ db, user, id }) {
 /* ── invoices ────────────────────────────────────────────── */
 
 /** Validate an invoice and recompute every amount here, never trusting the browser's. */
-async function invoiceInput({ db, user, body }) {
+async function invoiceInput({ db, user, body, id }) {
   if (!Object.hasOwn(INVOICE_KINDS, body.kind)) fail(400, 'Invoice type galat hai.');
   const kind = INVOICE_KINDS[body.kind];
   if (!isRealDate(body.date)) fail(400, 'Tarikh galat hai.');
@@ -562,20 +566,32 @@ async function invoiceInput({ db, user, body }) {
 
   const found = await db.prepare('SELECT id, name, data FROM items WHERE user_id = ?').bind(user.books).all();
   const items = new Map(found.results.map((i) => [i.id, i]));
+  // A saved bill keeps the scheme it was made under; a new one follows the company setting.
+  const row = await db
+    .prepare(id ? 'SELECT data FROM invoices WHERE voucher_id = ?2 AND user_id = ?1' : "SELECT data FROM masters WHERE user_id = ?1 AND kind = 'gstsetup'")
+    .bind(...(id ? [user.books, id] : [user.books]))
+    .first();
+  const setup = row ? JSON.parse(row.data) : {};
+  const composition = id ? Boolean(setup.composition || setup.noItc) : Number(setup.composition) > 0;
+  const noTax = composition && kind.tax === 'Output';
   const lines = body.lines.map((l) => {
     const item = items.get(l?.itemId);
     if (!item) fail(400, 'Har line me item chunein.');
+    const cessRate = noTax ? 0 : l.cessRate ?? 0;
+    if (!isCess(cessRate)) fail(400, 'Cess % galat hai.');
     const disc = l.disc ?? 0;
     if (!isQty(l.qty) || l.qty === 0 || !isMoney(l.rate) || !isPercent(disc) || !isPercent(l.gst)) {
       fail(400, 'Quantity, rate, discount aur GST sahi daalein.');
     }
     const { hsn, unit } = JSON.parse(item.data);
-    return { itemId: item.id, name: item.name, hsn, unit, qty: l.qty, rate: l.rate, disc, gst: l.gst, ...lotInput(l) };
+    return { itemId: item.id, name: item.name, hsn, unit, qty: l.qty, rate: l.rate, disc, gst: noTax ? 0 : l.gst, cessRate, ...lotInput(l) };
   });
-  const totals = computeInvoice(lines, body.interstate === true);
+  const reverse = body.reverse === true && !noTax;
+  const totals = computeInvoice(lines, body.interstate === true, reverse);
   if (totals.total <= 0 || totals.total > MAX_PAISE) fail(400, 'Invoice total galat hai.');
   const tracking = text(body.tracking ?? '', 'Note', { min: 0, max: 40 });
-  const invoice = { kind: body.kind, party, ref, tracking, interstate: body.interstate === true, ...totals };
+  const invoice = { kind: body.kind, party, ref, tracking, interstate: body.interstate === true, ...totals,
+    ...(reverse && { reverse }), ...(composition && (noTax ? { composition: true } : { noItc: true })), ...(['Cash', 'Card', 'UPI'].includes(body.pos) && { pos: body.pos }) };
   return { kind, date: body.date, narration, invoice };
 }
 
@@ -597,9 +613,15 @@ async function invoiceEntries(db, userId, kind, invoice) {
   const post = async (name, group, amount, mapped) => {
     if (amount) entries.push({ ledgerId: own?.has(mapped) ? mapped : await namedLedger(db, userId, name, group), amount });
   };
-  await post(kind.ledger, kind.group, -side * invoice.taxable, invoice.ledgers?.goods);
-  for (const tax of ['cgst', 'sgst', 'igst']) {
-    await post(`${kind.tax} ${tax.toUpperCase()}`, 'Duties & Taxes', -side * invoice[tax], invoice.ledgers?.[tax]);
+  const taxes = ['cgst', 'sgst', 'igst', 'cess'];
+  const input = kind.tax === 'Input';
+  // Composition dealers get no input credit, so purchase tax is part of the cost.
+  const cost = invoice.noItc ? taxes.reduce((t, k) => t + (invoice[k] || 0), 0) : 0;
+  await post(kind.ledger, kind.group, -side * (invoice.taxable + cost), invoice.ledgers?.goods);
+  for (const tax of taxes) {
+    const value = invoice[tax] || 0;
+    if (!invoice.noItc && !(invoice.reverse && !input)) await post(`${kind.tax} ${tax.toUpperCase()}`, 'Duties & Taxes', -side * value, invoice.ledgers?.[tax]);
+    if (invoice.reverse && input) await post(`RCM ${tax.toUpperCase()}`, 'Duties & Taxes', side * value);
   }
   if (invoice.imported) entries.push(...invoice.charges.map(({ ledgerId, amount }) => ({ ledgerId, amount })));
   else await post('Round Off', 'Indirect Expenses', -side * invoice.roundOff);
@@ -609,6 +631,7 @@ async function invoiceEntries(db, userId, kind, invoice) {
 /** Freight, round off and other charges of a Tally bill stay as they were. */
 function keepImported(kind, invoice, prior) {
   if (!prior.ledgers) fail(409, 'Ye purana Tally import hai — edit ke liye nayi company me dobara import karein.');
+  if (invoice.reverse || invoice.cess || invoice.noItc || invoice.composition) fail(409, 'Tally bill me reverse charge / cess / composition edit nahi hota.');
   const side = kind.partyDr ? 1 : -1;
   const charges = prior.charges ?? [];
   const other = -side * charges.reduce((t, c) => t + c.amount, 0);
@@ -690,7 +713,7 @@ async function listMembers({ db, user }) {
 async function createMember({ db, user, body }) {
   const email = emailInput(body.email);
   const password = passwordInput(body.password);
-  if (!['staff', 'viewer'].includes(body.role)) fail(400, 'Role galat hai.');
+  if (!['staff', 'entry', 'sales', 'viewer'].includes(body.role)) fail(400, 'Role galat hai.');
   if (await db.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first()) fail(409, 'Is email se account pehle se hai.');
   const id = crypto.randomUUID();
   const salt = randomHex(16);
@@ -781,7 +804,7 @@ async function updateMeta({ db, user, body, id }) {
   return json({ ok: true });
 }
 
-const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'payhead', 'attendance', 'stockcategory', 'costcategory', 'vouchertype'];
+const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'payhead', 'attendance', 'stockcategory', 'costcategory', 'vouchertype', 'gstsetup'];
 
 function masterInput(body) {
   if (!MASTER_KINDS.includes(body.kind)) fail(400, 'Master type galat hai.');
@@ -793,6 +816,7 @@ function masterInput(body) {
 
 async function saveMaster({ db, user, body, id }) {
   const { kind, name, data } = masterInput(body);
+  if (kind === 'gstsetup' && user.role !== 'owner') fail(403, 'Sirf Owner badal sakta hai.');
   const clash = await db
     .prepare('SELECT 1 FROM masters WHERE user_id = ? AND kind = ? AND name = ? AND id <> ?')
     .bind(user.books, kind, name, id ?? '')
@@ -1025,11 +1049,12 @@ const PRIVATE_ROUTES = {
   'POST password': changePassword,
 };
 
-/** Owner: everything. Staff: enter and edit. Viewer: read only. */
-function authorize(role, method, resource) {
+/** Owner: everything. Staff: enter and edit. Entry: new vouchers only. Sales: new sales bills only. Viewer: read only. */
+function authorize(role, method, resource, body) {
   if (resource === 'password') return;
   const ownerOnly = ['members', 'profile', 'companies', 'audit', 'restore', 'import'].includes(resource) || method === 'DELETE';
-  if (role !== 'owner' && (ownerOnly || (role !== 'staff' && method !== 'GET'))) fail(403, 'Aapko iski permission nahi hai.');
+  const creates = method === 'POST' && ((role === 'entry' && ['vouchers', 'invoices', 'docs'].includes(resource)) || (role === 'sales' && resource === 'invoices' && body.kind === 'sales'));
+  if (role !== 'owner' && (ownerOnly || !(method === 'GET' || role === 'staff' || creates))) fail(403, 'Aapko iski permission nahi hai.');
 }
 
 export async function onRequest({ request, env }) {
@@ -1066,7 +1091,7 @@ export async function onRequest({ request, env }) {
     if (PRIVATE_ROUTES[key]) {
       ctx.user = await currentUser(ctx);
       if (!ctx.user) fail(401, 'Pehle login karein.');
-      authorize(ctx.user.role, request.method, resource);
+      authorize(ctx.user.role, request.method, resource, ctx.body);
       const { user } = ctx;
       user.owner = user.books;
       const company = request.headers.get('x-company');

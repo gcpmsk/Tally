@@ -133,7 +133,8 @@ async function loadBooks() {
   Object.assign(state, { masters: data.masters, companies: data.companies, company: data.company, companyId: data.companyId });
   state.items = data.items;
   state.profile = data.profile;
-  document.body.dataset.role = state.user.role;
+  // Entry and sales users see the staff screen; the server limits what they can save.
+  document.body.dataset.role = ['entry', 'sales'].includes(state.user.role) ? 'staff' : state.user.role;
 }
 
 function signedOut() {

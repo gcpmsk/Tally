@@ -10,6 +10,7 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 
 ## Kya hai
 
+- Tally jaisa keyboard layout: Gateway menu, right side F-keys, Go To (Alt+G), Enter se agla field, Ctrl+A accept, Esc wapas
 - Email + password se account aur login; har account ka data alag
 - Vouchers: Payment, Receipt, Contra, Journal, Sales, Purchase (F4–F9), Credit Note, Debit Note
 - Item invoice (sales, purchase, returns) with CGST/SGST/IGST, discount, round off, Print / PDF
@@ -46,6 +47,7 @@ Poora guide: [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md).
 ```
 site/index.html, app.js, app.css   web app (login, vouchers, reports)
 site/business.js                   items, invoice, GST/stock reports, settings
+site/classic.js                    Gateway, function-key bar, keyboard shortcuts
 site/books.js                      accounting rules (browser + API dono)
 functions/api/[[path]].js          API: login, session, ledgers, vouchers
 site/pc.html, pc.js, styles.css    TallyPrime PC installer page (/pc)

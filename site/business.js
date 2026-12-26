@@ -506,6 +506,7 @@ export function businessViews(ui) {
   }
 
   return {
+    itemDialog,
     viewItems,
     viewInvoice,
     viewSettings,

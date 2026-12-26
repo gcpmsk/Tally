@@ -4,7 +4,6 @@
  */
 import {
   GROUPS,
-  INVOICE_KINDS,
   VOUCHER_TYPES,
   balanceSheet,
   balances,
@@ -15,6 +14,7 @@ import {
   trialBalance,
 } from './books.js';
 import { businessViews } from './business.js';
+import { classicShell } from './classic.js';
 
 const root = document.getElementById('root');
 const toastBox = document.getElementById('toast');
@@ -272,47 +272,21 @@ const voucherHeaders = [col('Tarikh'), col('Voucher'), col('Particulars'), num('
 
 /* ── home ────────────────────────────────────────────────── */
 
-function viewHome() {
+function figures() {
   const from = state.vouchers.some((v) => v.date < fyStart()) ? fyStart() : '';
   const bal = balances(state.ledgers, state.vouchers);
   const groupTotal = (...groups) =>
     state.ledgers.filter((l) => groups.includes(l.group)).reduce((t, l) => t + bal.get(l.id).closing, 0);
-  const period = balances(state.ledgers, state.vouchers, { from });
-  const periodTotal = (group) =>
-    state.ledgers
-      .filter((l) => l.group === group)
-      .reduce((t, l) => t + (from ? period.get(l.id).debit - period.get(l.id).credit : period.get(l.id).closing), 0);
   const { netProfit } = profitAndLoss(state.ledgers, state.vouchers, { from }, state.items);
-
-  const stat = (label, value) => h('div', { class: 'card stat' }, h('span', { class: 'muted' }, label), h('strong', {}, value));
-
   return [
-    h(
-      'div',
-      { class: 'stats' },
-      stat('Cash + Bank', formatDrCr(groupTotal('Cash-in-Hand', 'Bank Accounts'))),
-      stat('Sales', rupees(-periodTotal('Sales Accounts'))),
-      stat('Purchase', rupees(periodTotal('Purchase Accounts'))),
-      stat(netProfit < 0 ? 'Net Loss' : 'Net Profit', rupees(Math.abs(netProfit))),
-      stat('Lene hain (Debtors)', formatDrCr(groupTotal('Sundry Debtors'))),
-      stat('Dene hain (Creditors)', formatDrCr(groupTotal('Sundry Creditors'))),
-    ),
-    h('h2', { class: 'write' }, 'Naya invoice (item + GST)'),
-    h(
-      'div',
-      { class: 'quick write' },
-      Object.entries(INVOICE_KINDS).map(([kind, k]) => h('a', { class: 'btn', href: `#invoice/new/${kind}` }, k.label)),
-    ),
-    h('h2', { class: 'write' }, 'Nayi entry'),
-    h(
-      'div',
-      { class: 'quick write' },
-      VOUCHER_TYPES.map((type) => h('button', { class: 'btn', onclick: () => newVoucher(type) }, type)),
-    ),
-    h('h2', {}, 'Haal ke vouchers'),
-    table(voucherHeaders, voucherRows(state.vouchers.slice(-8).reverse()), { empty: 'Pehla voucher upar se banayein.' }),
+    ['Cash + Bank', formatDrCr(groupTotal('Cash-in-Hand', 'Bank Accounts'))],
+    [netProfit < 0 ? 'Net Loss' : 'Net Profit', rupees(Math.abs(netProfit))],
+    ['Lene hain (Debtors)', formatDrCr(groupTotal('Sundry Debtors'))],
+    ['Dene hain (Creditors)', formatDrCr(groupTotal('Sundry Creditors'))],
   ];
 }
+
+const viewHome = () => [classic.gateway(logout)];
 
 /* ── voucher entry ───────────────────────────────────────── */
 
@@ -505,6 +479,7 @@ function viewVoucher(id) {
       h('input', { type: 'date', required: true, value: draft.date, onchange: (e) => (draft.date = e.target.value) }),
     ),
     h('p', { class: 'muted small' }, HINTS[draft.type]),
+    h('div', { class: 'line-head' }, h('span', {}, 'Dr/Cr'), h('span', {}, 'Particulars'), h('span', {}, 'Amount')),
     draft.lines.map(lineRow),
     h(
       'div',
@@ -548,7 +523,7 @@ function viewVoucher(id) {
   );
 
   return [
-    h('h2', {}, draft.id ? `${draft.type} #${draft.number} badlein` : 'Voucher entry'),
+    h('h2', { class: 'screen' }, draft.id ? `Accounting Voucher Alteration — ${draft.type} No. ${draft.number}` : `Accounting Voucher Creation — ${draft.type}`),
     !draft.id && h('div', { class: 'tabs' }, tabs),
     form,
   ];
@@ -764,7 +739,7 @@ function viewStatement(id) {
 
 const REPORTS = {
   trial: 'Trial Balance',
-  pl: 'Profit & Loss',
+  pl: 'Profit & Loss A/c',
   bs: 'Balance Sheet',
   stock: 'Stock Summary',
   gst: 'GST',
@@ -840,17 +815,6 @@ function viewReports(kind = 'trial') {
 
 /* ── shell + router ──────────────────────────────────────── */
 
-const NAV = [
-  ['home', 'Home'],
-  ['invoice', 'Invoice'],
-  ['voucher', 'Voucher'],
-  ['daybook', 'Day Book'],
-  ['ledgers', 'Ledgers'],
-  ['items', 'Items'],
-  ['reports', 'Reports'],
-  ['settings', 'Settings'],
-];
-
 const biz = businessViews({ state, h, field, table, col, num, rupees, showDate, today, toast, api, run, loadBooks, render, ledgerDialog });
 
 const VIEWS = {
@@ -871,34 +835,28 @@ function render() {
   if (!state.user) return;
   const [name, param, extra] = route();
   const view = Object.hasOwn(VIEWS, name) ? name : 'home';
-  const current = view === 'ledger' ? 'ledgers' : view;
+  // Keep the cursor where it was when a screen redraws itself.
+  const fields = () => [...root.querySelectorAll('.page input, .page select')];
+  const focused = shownHash === location.hash ? fields().indexOf(document.activeElement) : -1;
+  shownHash = location.hash;
 
-  const logout = h(
-    'button',
-    {
-      class: 'btn small',
-      onclick: () =>
-        run(logout, async () => {
-          await api('POST', 'logout', {});
-          signedOut();
-          history.replaceState(null, '', location.pathname);
-          renderAuth();
-        }),
-    },
-    'Logout',
-  );
-
-  root.replaceChildren(
-    h(
-      'header',
-      { class: 'topbar' },
-      h('div', { class: 'who' }, h('strong', {}, state.user.company), h('span', { class: 'small' }, state.user.email)),
-      logout,
-    ),
-    h('nav', { class: 'nav' }, NAV.map(([key, label]) => h('a', { href: `#${key}`, class: current === key ? 'active' : null }, label))),
-    h('main', { class: 'page' }, VIEWS[view](param, extra)),
-  );
+  root.replaceChildren(...classic.frame(VIEWS[view](param, extra), logout));
+  if (focused >= 0) fields()[focused]?.focus();
+  else if (view === 'home') root.querySelector('.menu-item')?.focus();
+  else if (view === 'voucher') root.querySelector('.page form input')?.focus();
 }
+
+let shownHash = null;
+
+const logout = () =>
+  run(null, async () => {
+    await api('POST', 'logout', {});
+    signedOut();
+    history.replaceState(null, '', location.pathname);
+    renderAuth();
+  });
+
+const classic = classicShell({ state, h, rupees, showDate, today, fyStart, newVoucher, ledgerDialog, itemDialog: biz.itemDialog, figures });
 
 window.addEventListener('hashchange', () => {
   biz.leave(route());
@@ -909,7 +867,8 @@ window.addEventListener('hashchange', () => {
 });
 
 window.addEventListener('keydown', (event) => {
-  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  classic.keys(event);
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   const type = SHORTCUTS[event.key];
   if (!type || !state.user || state.user.role === 'viewer' || document.querySelector('dialog[open]')) return;
   event.preventDefault();

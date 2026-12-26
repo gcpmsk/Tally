@@ -82,6 +82,9 @@ export function businessViews(ui) {
             openingQty: number(v.openingQty, 'Opening qty'),
             openingRate: money(v.openingRate, 'Opening rate'),
             reorder: number(v.reorder, 'Kam stock alert'),
+            stockGroup: v.stockGroup,
+            godown: v.godown,
+            barcode: v.barcode,
           });
           await loadBooks();
           dialog.close();
@@ -94,6 +97,9 @@ export function businessViews(ui) {
         h('div', { class: 'row' }, input('Sale rate', 'salePrice', plain(item?.salePrice)), input('Purchase rate', 'purchasePrice', plain(item?.purchasePrice))),
         h('div', { class: 'row' }, input('Opening qty', 'openingQty', item?.openingQty), input('Opening rate (cost)', 'openingRate', plain(item?.openingRate))),
         input('Kam stock alert (qty)', 'reorder', item?.reorder),
+        selectField('Stock group', { name: 'stockGroup', value: item?.stockGroup ?? '' }, ui.masters.names('stockgroup').map(([v, l]) => option(v, l))),
+        selectField('Opening stock ka godown', { name: 'godown', value: item?.godown ?? '' }, ui.masters.names('godown').map(([v, l]) => option(v, l))),
+        input('Barcode', 'barcode', item?.barcode, { maxlength: 40 }),
       ),
       h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Cancel'),
     );
@@ -134,14 +140,14 @@ export function businessViews(ui) {
 
   /* ── invoice entry ─────────────────────────────────────── */
 
-  const blankLine = () => ({ itemId: '', qty: '1', rate: '', disc: '', gst: 0 });
+  const blankLine = () => ({ itemId: '', qty: '1', rate: '', disc: '', gst: 0, godown: '', batch: '', expiry: '' });
   const stateCode = (gstin) => (gstin || '').slice(0, 2);
   const isInterstate = (partyGstin) => Boolean(partyGstin && state.profile.gstin) && stateCode(partyGstin) !== stateCode(state.profile.gstin);
 
   const parsedLines = () =>
     draft.lines
       .filter((l) => l.itemId)
-      .map((l) => ({ itemId: l.itemId, qty: Number(l.qty), rate: toPaise(l.rate || '0'), disc: Number(l.disc || 0), gst: Number(l.gst) }));
+      .map((l) => ({ ...l, qty: Number(l.qty), rate: toPaise(l.rate || '0'), disc: Number(l.disc || 0), gst: Number(l.gst) }));
 
   function freshInvoice(kind) {
     return { id: null, kind, date: today(), partyId: '', ref: '', narration: '', interstate: false, lines: [blankLine()] };
@@ -155,9 +161,10 @@ export function businessViews(ui) {
       date: v.date,
       partyId: inv.party.id,
       ref: inv.ref,
+      tracking: inv.tracking || '',
       narration: v.narration,
       interstate: inv.interstate,
-      lines: inv.lines.map((l) => ({ itemId: l.itemId, qty: String(l.qty), rate: (l.rate / 100).toFixed(2), disc: l.disc || '', gst: l.gst })),
+      lines: inv.lines.map((l) => ({ godown: l.godown || '', batch: l.batch || '', expiry: l.expiry || '', itemId: l.itemId, qty: String(l.qty), rate: (l.rate / 100).toFixed(2), disc: l.disc || '', gst: l.gst })),
     };
     location.hash = `#invoice/edit/${v.id}`;
   }
@@ -199,6 +206,10 @@ export function businessViews(ui) {
                 const item = state.items.find((i) => i.id === e.target.value);
                 line.itemId = e.target.value;
                 if (item) Object.assign(line, { rate: plain(buying ? item.purchasePrice : item.salePrice), gst: item.gst });
+                // The party's price level overrides the standard sale rate.
+                const level = ui.masters.extra('ledgerx', draft.partyId).priceLevel;
+                const price = !buying && level && ui.masters.of('pricelist').find((p) => p.data.level === level && p.data.itemId === line.itemId);
+                if (price) Object.assign(line, { rate: plain(price.data.rate), disc: price.data.disc || '' });
                 render();
               },
             },
@@ -211,6 +222,9 @@ export function businessViews(ui) {
         cell('Rate', input(line, 'rate')),
         cell('Disc %', input(line, 'disc')),
         cell('GST %', input(line, 'gst')),
+        cell('Godown', h('select', { value: line.godown, onchange: (e) => (line.godown = e.target.value) }, ui.masters.names('godown').map(([v, l]) => option(v, l)))),
+        cell('Batch', h('input', { value: line.batch, oninput: (e) => (line.batch = e.target.value) })),
+        cell('Expiry', h('input', { type: 'date', value: line.expiry, onchange: (e) => (line.expiry = e.target.value) })),
         h(
           'button',
           {
@@ -272,6 +286,28 @@ export function businessViews(ui) {
           },
         }),
         'Dusre state ka (IGST lagega)',
+      ),
+      h('input', {
+        placeholder: 'Barcode scan karein, phir Enter',
+        onkeydown: (e) => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          e.stopPropagation();
+          const item = state.items.find((i) => i.barcode && i.barcode === e.target.value.trim());
+          if (!item) return toast('Barcode nahi mila.', 'bad');
+          const same = draft.lines.find((l) => l.itemId === item.id);
+          if (same) same.qty = String(Number(same.qty) + 1);
+          else {
+            const empty = draft.lines.find((l) => !l.itemId) ?? draft.lines[draft.lines.push(blankLine()) - 1];
+            Object.assign(empty, { itemId: item.id, rate: plain(buying ? item.purchasePrice : item.salePrice), gst: item.gst });
+          }
+          render();
+        },
+      }),
+      selectField(
+        buying ? 'Receipt Note ke against (stock dobara nahi badlega)' : 'Delivery Note ke against (stock dobara nahi badlega)',
+        { value: draft.tracking || '', onchange: (e) => (draft.tracking = e.target.value) },
+        [option('', '—'), state.vouchers.filter((v) => v.type === (buying ? 'Receipt Note' : 'Delivery Note')).map((v) => option(v.id, `#${v.number} · ${showDate(v.date)}`))],
       ),
       draft.lines.map(lineRow),
       h(
@@ -335,7 +371,7 @@ export function businessViews(ui) {
         'article',
         { class: 'card invoice' },
         h('h2', {}, inv.kind === 'sales' ? 'TAX INVOICE' : INVOICE_KINDS[inv.kind].label.toUpperCase()),
-        h('strong', {}, state.user.company),
+        h('strong', {}, state.company),
         h('div', { class: 'pre small' }, [p.address, p.phone && `Phone: ${p.phone}`, p.gstin && `GSTIN: ${p.gstin}`].filter(Boolean).join('\n')),
         h('p', {}, `No. ${v.number} · Tarikh ${showDate(v.date)}${inv.ref ? ` · Ref ${inv.ref}` : ''}`),
         h('div', { class: 'muted small' }, 'Party'),
@@ -353,8 +389,11 @@ export function businessViews(ui) {
             ].filter(Boolean),
           },
         ),
+        h('p', { class: 'small' }, ui.amountInWords(inv.total)),
+        v.meta?.irn && h('p', { class: 'small' }, `IRN: ${v.meta.irn} · Ack: ${v.meta.ackNo ?? ''}`),
+        v.meta?.ewayNo && h('p', { class: 'small' }, `e-Way Bill: ${v.meta.ewayNo} · Vehicle: ${v.meta.vehicle ?? ''}`),
         v.narration && h('p', { class: 'small' }, v.narration),
-        h('p', { class: 'row end' }, `${state.user.company} — Authorised Signatory`),
+        h('p', { class: 'row end' }, `${state.company} — Authorised Signatory`),
       ),
     ];
   }
@@ -442,7 +481,11 @@ export function businessViews(ui) {
         },
         'Hatayein',
       );
-      return [m.email, m.role === 'staff' ? 'Staff (entry)' : 'Viewer (sirf dekhna)', remove];
+      const reset = h('button', { class: 'btn small', onclick: () => {
+        const password = prompt(`${m.email} ka naya password (kam se kam 8)`);
+        if (password) run(reset, async () => { await api('PUT', `members/${m.id}`, { password }); toast('Password reset ho gaya.'); });
+      } }, 'Password reset');
+      return [m.email, m.role === 'staff' ? 'Staff (entry)' : 'Viewer (sirf dekhna)', h('div', { class: 'row end' }, reset, remove)];
     });
     return [
       table([col('Email'), col('Role'), num('')], rows, { empty: 'Abhi sirf aap hain.' }),
@@ -466,7 +509,7 @@ export function businessViews(ui) {
     const owner = state.user.role === 'owner';
     const p = state.profile;
     const backup = () =>
-      download(`backup-${today()}.json`, JSON.stringify({ company: state.user.company, profile: p, ledgers: state.ledgers, items: state.items, vouchers: state.vouchers }, null, 2), 'application/json');
+      download(`backup-${today()}.json`, JSON.stringify({ company: state.company, profile: p, ledgers: state.ledgers, items: state.items, masters: state.masters, vouchers: state.allVouchers }, null, 2), 'application/json');
     return [
       owner && [
         h('h2', {}, 'Company'),
@@ -475,12 +518,11 @@ export function businessViews(ui) {
           'Save',
           async (v) => {
             await api('PUT', 'profile', v);
-            state.user.company = v.company.trim();
             await loadBooks();
             toast('Company details save ho gayi.');
             render();
           },
-          field('Company ka naam', { name: 'company', required: true, maxlength: 80, value: state.user.company }),
+          field('Company ka naam', { name: 'company', required: true, maxlength: 80, value: state.company }),
           field('GSTIN', { name: 'gstin', maxlength: 15, value: p.gstin }),
           field('Address', { name: 'address', maxlength: 300, value: p.address }),
           field('Phone', { name: 'phone', maxlength: 30, value: p.phone }),
@@ -506,6 +548,8 @@ export function businessViews(ui) {
   }
 
   return {
+    download,
+    csvButton,
     itemDialog,
     viewItems,
     viewInvoice,

@@ -10,21 +10,31 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 
 ## Kya hai
 
-- Tally jaisa keyboard layout: Gateway menu, right side F-keys, Go To (Alt+G), Enter se agla field, Ctrl+A accept, Esc wapas
-- Email + password se account aur login; har account ka data alag
-- Vouchers: Payment, Receipt, Contra, Journal, Sales, Purchase (F4–F9), Credit Note, Debit Note
-- Item invoice (sales, purchase, returns) with CGST/SGST/IGST, discount, round off, Print / PDF
-- Items / stock (weighted average cost), kam stock alert
-- Ledgers (group, opening balance, GSTIN, address) aur ledger statement
-- Day Book, Trial Balance, P&L, Balance Sheet, Stock Summary, GST summary + HSN, Outstanding ageing
-- Multi-user: Owner, Staff (entry, delete nahi), Viewer (sirf dekhna) — Settings se
-- Excel (CSV) export, JSON backup, password badalna
+- Tally jaisa keyboard layout: Gateway, F-keys, Go To (Alt+G), Enter, Ctrl+A, Esc
+- Accounting vouchers (F4–F9, Credit / Debit Note), Optional aur Post-dated, cheque no., bill ref, cost centre, foreign currency, TDS/TCS detail
+- Order aur stock vouchers: Sales / Purchase Order, Delivery / Receipt Note, Rejections, Material In / Out, Job Work Order, Stock Journal, Physical Stock
+- Masters: Groups, Ledgers, Cost Centres, Currencies, Budgets, Units, Stock Groups, Items, Godowns, Price Levels, BOM, Employees
+- GST item invoice, godown / batch / expiry, barcode, price level
+- Payroll voucher, pay slips, PF / ESI
+- Reports: Balance Sheet, P&L, Trial Balance, Day Book, registers, cash / fund flow, ratios, budget, interest, bill-wise, stock reports, exceptions, dashboard
+- Banking: reconciliation, statement CSV match, cheque print
+- e-Invoice, e-Way Bill aur GSTR-1 ki JSON file
+- Kai companies, Owner / Staff / Viewer users, Edit Log, backup aur restore
+- Tally XML import / export, Excel (CSV) import / export, calculator
 
-Stock aur GST report sirf item invoice se bante hain. Stock minus me ja sakta hai (rok nahi hai).
+## TallyPrime se farak (abhi nahi hai)
 
-**Abhi nahi hai:** e-invoice, e-way bill, GST portal filing, payroll, TDS/TCS, bank reconciliation,
-orders / delivery notes, godown / batch, manufacturing, cost centres, multi-currency,
-ek login me kai companies, Tally data import, backup restore, password reset.
+- GST / e-invoice / e-way portal se seedha connection; GSTR-2A/2B reconciliation; bank se seedha connection
+- TDS return (24Q/26Q), salary par income tax, gratuity, attendance vouchers, PF ECR file
+- TDL customisation, Tally.NET remote access, data sync, TallyVault, split company, POS
+- Tally ki data files (.900) seedhe nahi khulti; XML export karke import karein
+- Naye voucher type aur custom security levels, dusri bhashayein, email / WhatsApp bhejna
+
+Seemayein: stock value sirf weighted average; har voucher me ek cost centre aur ek TDS detail;
+TDS ki ledger entry khud nahi banti; forex gain / loss nahi; compound unit me conversion nahi.
+Tally XML me item lines aur stock vouchers nahi aate-jaate, isliye import ke baad stock quantity
+Tally se match nahi karegi. Ek baar me import / restore lagbhag 1.8 MB data tak.
+JSON files sarkari portal par abhi jaanchi nahi gayi. Staff / Viewer owner ki sabhi companies dekh sakte hain.
 
 ## Pehli baar setup (ek hi baar)
 
@@ -48,6 +58,9 @@ Poora guide: [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md).
 site/index.html, app.js, app.css   web app (login, vouchers, reports)
 site/business.js                   items, invoice, GST/stock reports, settings
 site/classic.js                    Gateway, function-key bar, keyboard shortcuts
+site/masters.js                    masters, order / stock vouchers, payroll
+site/reports.js                    Display More Reports
+site/tools.js, tally-xml.js        banking, GST files, import / export, edit log
 site/books.js                      accounting rules (browser + API dono)
 functions/api/[[path]].js          API: login, session, ledgers, vouchers
 site/pc.html, pc.js, styles.css    TallyPrime PC installer page (/pc)

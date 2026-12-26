@@ -9,6 +9,7 @@
  */
 import {
   DEFAULT_LEDGERS,
+  DOC_TYPES,
   GROUPS,
   GSTIN_PATTERN,
   INVOICE_KINDS,
@@ -47,6 +48,14 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS invoices (voucher_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, data TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS ledger_info (ledger_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, gstin TEXT NOT NULL, address TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS profiles (user_id TEXT PRIMARY KEY, gstin TEXT NOT NULL, address TEXT NOT NULL, phone TEXT NOT NULL)',
+  `CREATE TABLE IF NOT EXISTS masters (
+     id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE, data TEXT NOT NULL,
+     UNIQUE (user_id, kind, name))`,
+  'CREATE TABLE IF NOT EXISTS voucher_meta (voucher_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, data TEXT NOT NULL)',
+  // Each extra company has its own row in users (which cannot log in).
+  'CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS audit (user_id TEXT NOT NULL, at INTEGER NOT NULL, email TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS idx_audit_user ON audit(user_id, at)',
   'CREATE INDEX IF NOT EXISTS idx_vouchers_user ON vouchers(user_id, date)',
   'CREATE INDEX IF NOT EXISTS idx_entries_user ON entries(user_id)',
   'CREATE INDEX IF NOT EXISTS idx_entries_ledger ON entries(ledger_id)',
@@ -224,8 +233,23 @@ function voucherInput(body) {
     total += e.amount;
   }
   if (total !== 0) fail(400, 'Debit aur Credit barabar hone chahiye.');
-  return { type: body.type, date: body.date, narration, entries };
+  return { type: body.type, date: body.date, narration, entries, meta: metaInput(body.meta) };
 }
+
+/** Extra voucher details (cheque, cost centre, bill ref, TDS, payroll, …). */
+const META_KEYS = ['chequeNo', 'bankDate', 'billRef', 'costCentre', 'optional', 'postDated', 'currency', 'fxRate', 'fxAmount',
+  'irn', 'ackNo', 'ewayNo', 'vehicle', 'distance', 'tds', 'payroll'];
+
+function metaInput(value) {
+  const meta = {};
+  for (const key of META_KEYS) if (value?.[key]) meta[key] = value[key];
+  if (meta.bankDate && !isRealDate(meta.bankDate)) fail(400, 'Bank date galat hai.');
+  if (JSON.stringify(meta).length > 50_000) fail(413, 'Voucher details bahut bade hain.');
+  return meta;
+}
+
+const saveMeta = (db, userId, id, meta) =>
+  db.prepare('INSERT OR REPLACE INTO voucher_meta (voucher_id, user_id, data) VALUES (?, ?, ?)').bind(id, userId, JSON.stringify(meta));
 
 /* ── routes ──────────────────────────────────────────────── */
 
@@ -278,7 +302,7 @@ async function login(ctx) {
 
   const user = await db.prepare('SELECT * FROM users WHERE email = ?').bind(email).first();
   // Hash even for unknown emails so response time does not reveal which exist.
-  const hash = await hashPassword(password, user?.pw_salt ?? '00'.repeat(16));
+  const hash = await hashPassword(password, user?.pw_salt || '00'.repeat(16));
   if (!user || !safeEqual(hash, user.pw_hash)) fail(401, 'Email ya password galat hai.');
 
   await db.prepare('DELETE FROM attempts WHERE key = ?').bind(key).run();
@@ -293,7 +317,7 @@ async function logout({ db, request, url }) {
 
 async function getBooks({ db, user }) {
   const books = user.books;
-  const [ledgers, vouchers, entries, invoices, items, profile] = await db.batch([
+  const [ledgers, vouchers, entries, invoices, items, profile, metas, masters, companies] = await db.batch([
     db
       .prepare(
         `SELECT l.id, l.name, l.grp AS "group", l.opening, COALESCE(i.gstin, '') AS gstin, COALESCE(i.address, '') AS address
@@ -305,6 +329,11 @@ async function getBooks({ db, user }) {
     db.prepare('SELECT voucher_id, data FROM invoices WHERE user_id = ?').bind(books),
     db.prepare('SELECT id, name, data FROM items WHERE user_id = ? ORDER BY name').bind(books),
     db.prepare('SELECT gstin, address, phone FROM profiles WHERE user_id = ?').bind(books),
+    db.prepare('SELECT voucher_id, data FROM voucher_meta WHERE user_id = ?').bind(books),
+    db.prepare('SELECT id, kind, name, data FROM masters WHERE user_id = ? ORDER BY name').bind(books),
+    db
+      .prepare('SELECT id, company AS name FROM users WHERE id = ?1 OR id IN (SELECT id FROM companies WHERE owner_id = ?1)')
+      .bind(user.owner),
   ]);
   const byId = new Map(vouchers.results.map((v) => [v.id, { ...v, entries: [] }]));
   for (const e of entries.results) byId.get(e.voucher_id)?.entries.push({ ledgerId: e.ledger_id, amount: e.amount });
@@ -312,7 +341,17 @@ async function getBooks({ db, user }) {
     const voucher = byId.get(i.voucher_id);
     if (voucher) voucher.invoice = JSON.parse(i.data);
   }
+  for (const m of metas.results) {
+    const voucher = byId.get(m.voucher_id);
+    if (!voucher) continue;
+    const { doc, ...meta } = JSON.parse(m.data);
+    Object.assign(voucher, { meta, doc });
+  }
   return json({
+    company: user.company,
+    companyId: books,
+    companies: companies.results,
+    masters: masters.results.map((m) => ({ ...m, data: JSON.parse(m.data) })),
     ledgers: ledgers.results,
     vouchers: [...byId.values()],
     items: items.results.map((i) => ({ ...JSON.parse(i.data), id: i.id, name: i.name })),
@@ -378,7 +417,7 @@ const insertEntries = (db, userId, voucherId, entries) =>
     .bind(voucherId, userId, JSON.stringify(entries));
 
 async function createVoucher({ db, user, body }) {
-  const { type, date, narration, entries } = voucherInput(body);
+  const { type, date, narration, entries, meta } = voucherInput(body);
 
   await rejectForeignLedgers(db, user.books, entries);
 
@@ -392,12 +431,13 @@ async function createVoucher({ db, user, body }) {
       )
       .bind(id, user.books, type, date, narration),
     insertEntries(db, user.books, id, entries),
+    saveMeta(db, user.books, id, meta),
   ]);
   return json({ id }, 201);
 }
 
 async function updateVoucher({ db, user, body, id }) {
-  const { date, narration, entries } = voucherInput(body);
+  const { date, narration, entries, meta } = voucherInput(body);
   const voucher = await db.prepare('SELECT type FROM vouchers WHERE id = ? AND user_id = ?').bind(id, user.books).first();
   if (!voucher) fail(404, 'Voucher nahi mila.');
   if (voucher.type !== body.type) fail(400, 'Voucher type badla nahi ja sakta.');
@@ -409,12 +449,14 @@ async function updateVoucher({ db, user, body, id }) {
     db.prepare('UPDATE vouchers SET date = ?, narration = ? WHERE id = ? AND user_id = ?').bind(date, narration, id, user.books),
     db.prepare('DELETE FROM entries WHERE voucher_id = ? AND user_id = ?').bind(id, user.books),
     insertEntries(db, user.books, id, entries),
+    saveMeta(db, user.books, id, meta),
   ]);
   return json({ ok: true });
 }
 
 async function deleteVoucher({ db, user, id }) {
-  const [, , result] = await db.batch([
+  const [, , , result] = await db.batch([
+    db.prepare('DELETE FROM voucher_meta WHERE voucher_id = ? AND user_id = ?').bind(id, user.books),
     db.prepare('DELETE FROM invoices WHERE voucher_id = ? AND user_id = ?').bind(id, user.books),
     db.prepare('DELETE FROM entries WHERE voucher_id = ? AND user_id = ?').bind(id, user.books),
     db.prepare('DELETE FROM vouchers WHERE id = ? AND user_id = ?').bind(id, user.books),
@@ -440,6 +482,9 @@ function itemInput(body) {
     openingQty: body.openingQty ?? 0,
     openingRate: body.openingRate ?? 0,
     reorder: body.reorder ?? 0,
+    stockGroup: text(body.stockGroup ?? '', 'Stock group', { min: 0, max: 120 }),
+    godown: text(body.godown ?? '', 'Godown', { min: 0, max: 60 }),
+    barcode: text(body.barcode ?? '', 'Barcode', { min: 0, max: 40 }),
   };
   if (!isPercent(data.gst)) fail(400, 'GST % galat hai.');
   if (![data.salePrice, data.purchasePrice, data.openingRate].every(isMoney)) fail(400, 'Rate galat hai.');
@@ -475,7 +520,14 @@ async function deleteItem({ db, user, id }) {
     )
     .bind(user.books, id)
     .first();
-  if (used) fail(409, 'Ye item invoice me use hua hai.');
+  const inDoc = await db
+    .prepare(
+      `SELECT 1 FROM voucher_meta, json_each(voucher_meta.data, '$.doc.lines') AS line
+       WHERE voucher_meta.user_id = ? AND json_extract(line.value, '$.itemId') = ?`,
+    )
+    .bind(user.books, id)
+    .first();
+  if (used || inDoc) fail(409, 'Ye item invoice ya voucher me use hua hai.');
   const result = await db.prepare('DELETE FROM items WHERE id = ? AND user_id = ?').bind(id, user.books).run();
   if (!result.meta.changes) fail(404, 'Item nahi mila.');
   return json({ ok: true });
@@ -511,11 +563,12 @@ async function invoiceInput({ db, user, body }) {
       fail(400, 'Quantity, rate, discount aur GST sahi daalein.');
     }
     const { hsn, unit } = JSON.parse(item.data);
-    return { itemId: item.id, name: item.name, hsn, unit, qty: l.qty, rate: l.rate, disc, gst: l.gst };
+    return { itemId: item.id, name: item.name, hsn, unit, qty: l.qty, rate: l.rate, disc, gst: l.gst, ...lotInput(l) };
   });
   const totals = computeInvoice(lines, body.interstate === true);
   if (totals.total <= 0 || totals.total > MAX_PAISE) fail(400, 'Invoice total galat hai.');
-  const invoice = { kind: body.kind, party, ref, interstate: body.interstate === true, ...totals };
+  const tracking = text(body.tracking ?? '', 'Note', { min: 0, max: 40 });
+  const invoice = { kind: body.kind, party, ref, tracking, interstate: body.interstate === true, ...totals };
   return { kind, date: body.date, narration, invoice };
 }
 
@@ -590,7 +643,7 @@ async function saveProfile({ db, user, body }) {
 async function listMembers({ db, user }) {
   const rows = await db
     .prepare('SELECT u.id, u.email, m.role FROM members m JOIN users u ON u.id = m.user_id WHERE m.owner_id = ? ORDER BY u.email')
-    .bind(user.books)
+    .bind(user.owner)
     .all();
   return json({ members: rows.results });
 }
@@ -606,13 +659,13 @@ async function createMember({ db, user, body }) {
     db
       .prepare('INSERT INTO users (id, email, company, pw_hash, pw_salt, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .bind(id, email, user.company, await hashPassword(password, salt), salt, now()),
-    db.prepare('INSERT INTO members (user_id, owner_id, role) VALUES (?, ?, ?)').bind(id, user.books, body.role),
+    db.prepare('INSERT INTO members (user_id, owner_id, role) VALUES (?, ?, ?)').bind(id, user.owner, body.role),
   ]);
   return json({ id }, 201);
 }
 
 async function deleteMember({ db, user, id }) {
-  const member = await db.prepare('SELECT 1 FROM members WHERE user_id = ? AND owner_id = ?').bind(id, user.books).first();
+  const member = await db.prepare('SELECT 1 FROM members WHERE user_id = ? AND owner_id = ?').bind(id, user.owner).first();
   if (!member) fail(404, 'User nahi mila.');
   await db.batch([
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
@@ -633,6 +686,211 @@ async function changePassword({ db, user, body, request, url }) {
     db.prepare('UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?').bind(await hashPassword(next, salt), salt, user.id),
     // Sign out every other device.
     db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').bind(user.id, await sha256(readToken(request, url))),
+  ]);
+  return json({ ok: true });
+}
+
+/* ── stock vouchers, extra details, masters ─────────────── */
+
+function lotInput(line) {
+  const expiry = line.expiry || '';
+  if (expiry && !isRealDate(expiry)) fail(400, 'Expiry date galat hai.');
+  return {
+    godown: text(line.godown ?? '', 'Godown', { min: 0, max: 60 }),
+    batch: text(line.batch ?? '', 'Batch', { min: 0, max: 40 }),
+    expiry,
+  };
+}
+
+async function saveDoc({ db, user, body, id }) {
+  if (!Object.hasOwn(DOC_TYPES, body.type)) fail(400, 'Voucher type galat hai.');
+  if (!isRealDate(body.date)) fail(400, 'Tarikh galat hai.');
+  const narration = text(body.narration ?? '', 'Narration', { min: 0, max: 500 });
+  if (!Array.isArray(body.lines) || !body.lines.length || body.lines.length > 100) fail(400, '1 se 100 item daalein.');
+  const found = await db.prepare('SELECT id, name FROM items WHERE user_id = ?').bind(user.books).all();
+  const names = new Map(found.results.map((i) => [i.id, i.name]));
+  const lines = body.lines.map((l) => {
+    const counting = body.type === 'Physical Stock';
+    if (!names.has(l?.itemId) || !isQty(l.qty) || (!counting && !l.qty) || !isMoney(l.rate ?? 0)) fail(400, 'Item, quantity aur rate sahi daalein.');
+    return { itemId: l.itemId, name: names.get(l.itemId), qty: l.qty, rate: l.rate ?? 0, dir: l.dir === 'in' ? 'in' : 'out', ...lotInput(l) };
+  });
+  const doc = { partyId: String(body.partyId ?? ''), ref: text(body.ref ?? '', 'Ref', { min: 0, max: 40 }), lines };
+  if (id && !(await db.prepare('SELECT 1 FROM vouchers WHERE id = ? AND user_id = ? AND type = ?').bind(id, user.books, body.type).first())) {
+    fail(404, 'Voucher nahi mila.');
+  }
+  const voucherId = id ?? crypto.randomUUID();
+  await db.batch([
+    id
+      ? db.prepare('UPDATE vouchers SET date = ?, narration = ? WHERE id = ? AND user_id = ?').bind(body.date, narration, id, user.books)
+      : db
+          .prepare(
+            `INSERT INTO vouchers (id, user_id, type, number, date, narration)
+             SELECT ?1, ?2, ?3, COALESCE(MAX(number), 0) + 1, ?4, ?5 FROM vouchers WHERE user_id = ?2 AND type = ?3`,
+          )
+          .bind(voucherId, user.books, body.type, body.date, narration),
+    saveMeta(db, user.books, voucherId, { doc }),
+  ]);
+  return json({ id: voucherId }, id ? 200 : 201);
+}
+
+/** Change only the extra details: bank date, optional flag, IRN and so on. */
+async function updateMeta({ db, user, body, id }) {
+  if (!(await db.prepare('SELECT 1 FROM vouchers WHERE id = ? AND user_id = ?').bind(id, user.books).first())) fail(404, 'Voucher nahi mila.');
+  const row = await db.prepare('SELECT data FROM voucher_meta WHERE voucher_id = ? AND user_id = ?').bind(id, user.books).first();
+  const { doc, ...old } = row ? JSON.parse(row.data) : {};
+  await saveMeta(db, user.books, id, { ...metaInput({ ...old, ...body }), ...(doc && { doc }) }).run();
+  return json({ ok: true });
+}
+
+const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario'];
+
+function masterInput(body) {
+  if (!MASTER_KINDS.includes(body.kind)) fail(400, 'Master type galat hai.');
+  const name = text(body.name, 'Naam', { max: 120 });
+  const data = body.data && typeof body.data === 'object' ? JSON.stringify(body.data) : '{}';
+  if (data.length > 10_000) fail(413, 'Details bahut badi hain.');
+  return { kind: body.kind, name, data };
+}
+
+async function saveMaster({ db, user, body, id }) {
+  const { kind, name, data } = masterInput(body);
+  const clash = await db
+    .prepare('SELECT 1 FROM masters WHERE user_id = ? AND kind = ? AND name = ? AND id <> ?')
+    .bind(user.books, kind, name, id ?? '')
+    .first();
+  if (clash) fail(409, 'Is naam se pehle se hai.');
+  if (!id) {
+    const newId = crypto.randomUUID();
+    await db.prepare('INSERT INTO masters (id, user_id, kind, name, data) VALUES (?, ?, ?, ?, ?)').bind(newId, user.books, kind, name, data).run();
+    return json({ id: newId }, 201);
+  }
+  const result = await db.prepare('UPDATE masters SET name = ?, data = ? WHERE id = ? AND user_id = ? AND kind = ?').bind(name, data, id, user.books, kind).run();
+  if (!result.meta.changes) fail(404, 'Nahi mila.');
+  return json({ ok: true });
+}
+
+async function deleteMaster({ db, user, id }) {
+  const result = await db.prepare('DELETE FROM masters WHERE id = ? AND user_id = ?').bind(id, user.books).run();
+  if (!result.meta.changes) fail(404, 'Nahi mila.');
+  return json({ ok: true });
+}
+
+/* ── companies, audit trail, restore ────────────────────── */
+
+const defaultLedgers = (db, userId) =>
+  DEFAULT_LEDGERS.map(([name, group]) =>
+    db.prepare('INSERT INTO ledgers (id, user_id, name, grp) VALUES (?, ?, ?, ?)').bind(crypto.randomUUID(), userId, name, group),
+  );
+
+async function createCompany({ db, user, body }) {
+  const name = text(body.company, 'Company ka naam', { max: 80 });
+  const id = crypto.randomUUID();
+  await db.batch([
+    db
+      .prepare("INSERT INTO users (id, email, company, pw_hash, pw_salt, created_at) VALUES (?, ?, ?, '', '', ?)")
+      .bind(id, `company:${id}`, name, now()),
+    db.prepare('INSERT INTO companies (id, owner_id) VALUES (?, ?)').bind(id, user.owner),
+    ...defaultLedgers(db, id),
+  ]);
+  return json({ id }, 201);
+}
+
+async function getAudit({ db, user }) {
+  const rows = await db.prepare('SELECT at, email, action, detail FROM audit WHERE user_id = ? ORDER BY at DESC LIMIT 500').bind(user.books).all();
+  return json({ rows: rows.results });
+}
+
+/** What a voucher looked like before it was changed or deleted. */
+async function snapshot(db, userId, id) {
+  const [voucher, entries, meta] = await db.batch([
+    db.prepare('SELECT type, number, date, narration FROM vouchers WHERE id = ? AND user_id = ?').bind(id, userId),
+    db.prepare('SELECT l.name, e.amount FROM entries e JOIN ledgers l ON l.id = e.ledger_id WHERE e.voucher_id = ? AND e.user_id = ?').bind(id, userId),
+    db.prepare('SELECT data FROM voucher_meta WHERE voucher_id = ? AND user_id = ?').bind(id, userId),
+  ]);
+  return voucher.results[0] ? { ...voucher.results[0], entries: entries.results, meta: meta.results[0]?.data } : null;
+}
+
+/**
+ * Load a backup (or converted Tally data) into a company that has no vouchers
+ * or items yet. Everything gets a new id, and it is all-or-nothing.
+ */
+async function restore({ db, user, body }) {
+  const books = user.books;
+  const busy = await db
+    .prepare('SELECT 1 FROM vouchers WHERE user_id = ?1 UNION ALL SELECT 1 FROM items WHERE user_id = ?1 LIMIT 1')
+    .bind(books)
+    .first();
+  if (busy) fail(409, 'Restore sirf khali company me hota hai. Pehle nayi company banayein.');
+  const list = (key) => (Array.isArray(body[key]) ? body[key] : []);
+  const ids = new Map();
+  const newId = (old) => {
+    const id = crypto.randomUUID();
+    if (typeof old === 'string' && old) ids.set(old, id);
+    return id;
+  };
+  const moved = (value) => ids.get(value) ?? value;
+  /** Swap old ids for new ones anywhere inside stored JSON. */
+  const remap = (value) => JSON.parse(JSON.stringify(value), (_, v) => (typeof v === 'string' ? moved(v) : v));
+
+  const ledgers = list('ledgers').map((l) => ({ id: newId(l.id), ...ledgerInput(l) }));
+  const items = list('items').map((i) => ({ id: newId(i.id), ...itemInput(i) }));
+  const known = new Set(ledgers.map((l) => l.id));
+  const vouchers = list('vouchers').map((v) => ({ source: v, id: newId(v.id) }));
+  const rows = [];
+  const lines = [];
+  const invoices = [];
+  const metas = [];
+  for (const { source: v, id } of vouchers) {
+    if (!isRealDate(v.date) || !(VOUCHER_TYPES.includes(v.type) || Object.hasOwn(DOC_TYPES, v.type))) fail(400, 'File me galat voucher hai.');
+    rows.push({ id, type: v.type, number: Number(v.number) || rows.length + 1, date: v.date, narration: String(v.narration ?? '').slice(0, 500) });
+    let total = 0;
+    (v.entries ?? []).forEach((e, line) => {
+      const ledgerId = moved(e.ledgerId);
+      if (!known.has(ledgerId) || !Number.isSafeInteger(e.amount)) fail(400, `File me galat entry hai (${v.type} ${v.date}).`);
+      total += e.amount;
+      lines.push({ v: id, line, ledgerId, amount: e.amount });
+    });
+    if (total !== 0) fail(400, `Voucher tally nahi karta (${v.type} ${v.date}).`);
+    if (v.invoice) invoices.push({ id, data: JSON.stringify(remap(v.invoice)) });
+    const meta = { ...metaInput(v.meta), ...(v.doc && { doc: v.doc }) };
+    if (Object.keys(meta).length) metas.push({ id, data: JSON.stringify(remap(meta)) });
+  }
+  const masters = list('masters').map((m) => {
+    const clean = masterInput({ ...m, name: moved(m.name), data: remap(m.data ?? {}) });
+    return { id: crypto.randomUUID(), ...clean };
+  });
+
+  // Chunked: one bound value may not exceed D1's size limit.
+  const p = body.profile;
+  const profile = p?.gstin || p?.address || p?.phone ? { ...contactInput(p), phone: String(p.phone ?? '').slice(0, 30) } : null;
+  const bulk = (sql, data) =>
+    Array.from({ length: Math.ceil(data.length / 3000) }, (_, i) => db.prepare(sql).bind(books, JSON.stringify(data.slice(i * 3000, i * 3000 + 3000))));
+  const f = (key) => `json_extract(value, '$.${key}')`;
+  await db.batch([
+    ...['ledger_info', 'ledgers', 'masters'].map((t) => db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(books)),
+    ...bulk(`INSERT INTO ledgers (id, user_id, name, grp, opening) SELECT ${f('id')}, ?1, ${f('name')}, ${f('group')}, ${f('opening')} FROM json_each(?2)`, ledgers),
+    ...bulk(`INSERT INTO ledger_info (ledger_id, user_id, gstin, address) SELECT ${f('id')}, ?1, ${f('gstin')}, ${f('address')} FROM json_each(?2)`, ledgers),
+    ...bulk(`INSERT INTO items (id, user_id, name, data) SELECT ${f('id')}, ?1, ${f('name')}, ${f('data')} FROM json_each(?2)`, items),
+    ...bulk(`INSERT INTO vouchers (id, user_id, type, number, date, narration) SELECT ${f('id')}, ?1, ${f('type')}, ${f('number')}, ${f('date')}, ${f('narration')} FROM json_each(?2)`, rows),
+    ...bulk(`INSERT INTO entries (voucher_id, user_id, line, ledger_id, amount) SELECT ${f('v')}, ?1, ${f('line')}, ${f('ledgerId')}, ${f('amount')} FROM json_each(?2)`, lines),
+    ...bulk(`INSERT INTO invoices (voucher_id, user_id, data) SELECT ${f('id')}, ?1, ${f('data')} FROM json_each(?2)`, invoices),
+    ...bulk(`INSERT INTO voucher_meta (voucher_id, user_id, data) SELECT ${f('id')}, ?1, ${f('data')} FROM json_each(?2)`, metas),
+    ...bulk(`INSERT INTO masters (id, user_id, kind, name, data) SELECT ${f('id')}, ?1, ${f('kind')}, ${f('name')}, ${f('data')} FROM json_each(?2)`, masters),
+    ...(profile
+      ? [db.prepare('INSERT OR REPLACE INTO profiles (user_id, gstin, address, phone) VALUES (?, ?, ?, ?)').bind(books, profile.gstin, profile.address, profile.phone)]
+      : []),
+  ]);
+  return json({ ledgers: ledgers.length, items: items.length, vouchers: rows.length }, 201);
+}
+
+/** The owner can set a new password for a staff / viewer login. */
+async function resetMember({ db, user, body, id }) {
+  const password = passwordInput(body.password);
+  if (!(await db.prepare('SELECT 1 FROM members WHERE user_id = ? AND owner_id = ?').bind(id, user.owner).first())) fail(404, 'User nahi mila.');
+  const salt = randomHex(16);
+  await db.batch([
+    db.prepare('UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?').bind(await hashPassword(password, salt), salt, id),
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
   ]);
   return json({ ok: true });
 }
@@ -667,13 +925,23 @@ const PRIVATE_ROUTES = {
   'GET members': listMembers,
   'POST members': createMember,
   'DELETE members/:id': deleteMember,
+  'PUT members/:id': resetMember,
+  'POST docs': saveDoc,
+  'PUT docs/:id': saveDoc,
+  'PUT meta/:id': updateMeta,
+  'POST masters': saveMaster,
+  'PUT masters/:id': saveMaster,
+  'DELETE masters/:id': deleteMaster,
+  'POST companies': createCompany,
+  'GET audit': getAudit,
+  'POST restore': restore,
   'POST password': changePassword,
 };
 
 /** Owner: everything. Staff: enter and edit. Viewer: read only. */
 function authorize(role, method, resource) {
   if (resource === 'password') return;
-  const ownerOnly = resource === 'members' || resource === 'profile' || method === 'DELETE';
+  const ownerOnly = ['members', 'profile', 'companies', 'audit', 'restore'].includes(resource) || method === 'DELETE';
   if (role !== 'owner' && (ownerOnly || (role !== 'staff' && method !== 'GET'))) fail(403, 'Aapko iski permission nahi hai.');
 }
 
@@ -697,7 +965,7 @@ export async function onRequest({ request, env }) {
     if (request.method === 'POST' || request.method === 'PUT') {
       if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, 'JSON chahiye.');
       const raw = await request.text();
-      if (raw.length > 20_000) fail(413, 'Request bahut badi hai.');
+      if (raw.length > (resource === 'restore' ? 1_800_000 : 100_000)) fail(413, 'Request bahut badi hai.');
       try {
         ctx.body = JSON.parse(raw);
       } catch {
@@ -712,6 +980,28 @@ export async function onRequest({ request, env }) {
       ctx.user = await currentUser(ctx);
       if (!ctx.user) fail(401, 'Pehle login karein.');
       authorize(ctx.user.role, request.method, resource);
+      const { user } = ctx;
+      user.owner = user.books;
+      const company = request.headers.get('x-company');
+      if (company && company !== user.owner) {
+        const row = await env.DB
+          .prepare('SELECT u.company FROM companies c JOIN users u ON u.id = c.id WHERE c.id = ? AND c.owner_id = ?')
+          .bind(company, user.owner)
+          .first();
+        if (!row) fail(403, 'Ye company aapki nahi hai.', 'bad_company');
+        Object.assign(user, { books: company, company: row.company });
+      }
+      if (request.method !== 'GET' && resource !== 'password') {
+        const before = id && ['vouchers', 'invoices', 'docs', 'meta'].includes(resource) ? await snapshot(env.DB, user.books, id) : null;
+        const response = await handler(ctx);
+        const { password, ...sent } = ctx.body;
+        const detail = JSON.stringify(before ? { before } : resource === 'restore' ? {} : sent).slice(0, 4000);
+        await env.DB
+          .prepare('INSERT INTO audit (user_id, at, email, action, detail) VALUES (?, ?, ?, ?, ?)')
+          .bind(user.books, now(), user.email, `${request.method} ${resource}`, detail)
+          .run();
+        return response;
+      }
     }
     return await handler(ctx);
   } catch (err) {

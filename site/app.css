@@ -163,7 +163,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 body[data-role='viewer'] .write, body[data-role='viewer'] .owner-only, body[data-role='staff'] .owner-only { display: none !important; }
 
 a.btn { text-decoration: none; text-align: center; }
-.item-line { display: grid; grid-template-columns: 2fr repeat(4, 1fr) auto; gap: 0.4rem; margin-bottom: 0.6rem; align-items: end; }
+.item-line { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: 0.4rem; margin-bottom: 0.6rem; align-items: end; }
 .item-line .field { margin: 0; }
 .low { color: var(--red); font-weight: 600; }
 .check { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.75rem; }
@@ -225,3 +225,18 @@ input:focus, select:focus { background: #ffe9a8; }
 
 /* roles again, so the layout rules above cannot re-show refused actions */
 body[data-role='viewer'] .keys .write { display: none !important; }
+
+input.tiny { width: 8rem; }
+input.calc { width: 100%; font-size: 1.4rem; padding: 0.5rem; }
+details { margin: 0.6rem 0; }
+summary { cursor: pointer; font-weight: 600; }
+code { display: block; white-space: pre-wrap; word-break: break-all; font-size: 0.75rem; max-width: 30rem; }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; }
+a.menu-item { display: block; text-decoration: none; }
+meter { width: 100%; min-width: 6rem; }
+.item-line { border-bottom: 1px dashed var(--border); padding-bottom: 0.6rem; }
+.item-line .btn.icon { justify-self: start; }
+.letter { break-inside: avoid; margin-bottom: 1rem; }
+@media print {
+  .no-print, .filters, input[type=file] { display: none !important; }
+}

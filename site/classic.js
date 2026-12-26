@@ -1,3 +1,8 @@
+import { DOC_TYPES } from './books.js';
+
+// TallyPrime key → position in DOC_TYPES.
+const DOC_KEYS = { 'Ctrl+F8': 0, 'Ctrl+F9': 1, 'Alt+F8': 2, 'Alt+F9': 3, 'Ctrl+F6': 4, 'Ctrl+F5': 5, 'Alt+F7': 10, 'Ctrl+F7': 11 };
+
 /**
  * Classic keyboard-first screen layout (Tally style): top menu, Gateway,
  * right-side function-key bar, Go To, Enter / Esc / Ctrl+A.
@@ -12,12 +17,16 @@ export function classicShell({ state, h, rupees, showDate, today, fyStart, newVo
     ['MASTERS', [
       ['C', 'Create Ledger', () => ledgerDialog(), true],
       ['M', 'Create Stock Item', () => itemDialog(), true],
-      ['H', 'Chart of Accounts', go('#ledgers')],
+      ['H', 'Chart of Accounts', go('#masters')],
+      ['L', 'Ledgers', go('#ledgers')],
       ['O', 'Stock Items', go('#items')],
     ]],
     ['TRANSACTIONS', [
       ['V', 'Vouchers', () => newVoucher('Payment'), true],
       ['I', 'Item Invoice', go('#invoice/new/sales'), true],
+      ['E', 'Stock & Order Vouchers', go('#doc/new/0'), true],
+      ['Y', 'Payroll Voucher', go('#payroll'), true],
+      ['A', 'Banking', go('#tools/banking')],
       ['K', 'Day Book', go('#daybook')],
     ]],
     ['REPORTS', [
@@ -27,16 +36,20 @@ export function classicShell({ state, h, rupees, showDate, today, fyStart, newVo
       ['S', 'Stock Summary', go('#reports/stock')],
       ['G', 'GST Reports', go('#reports/gst')],
       ['R', 'Outstandings', go('#reports/outstanding')],
+      ['D', 'Display More Reports', go('#more')],
     ]],
-    ['UTILITIES', [['N', 'Company / Users / Backup', go('#settings')]]],
+    ['UTILITIES', [
+      ['N', 'Company Settings / Users', go('#settings')],
+      ['U', 'Utilities: Import, e-Invoice, Edit Log', go('#tools')],
+    ]],
   ];
   const allowed = ([, , , write]) => !write || canWrite();
   const commands = () => MENU.flatMap(([, items]) => items).filter(allowed);
 
   /** Label with its hot-key letter highlighted, as in Tally. */
   function hot(key, label) {
-    const at = label.indexOf(key);
-    return at < 0 ? [label] : [label.slice(0, at), h('b', { class: 'hot' }, key), label.slice(at + 1)];
+    const at = label.includes(key) ? label.indexOf(key) : label.toUpperCase().indexOf(key);
+    return at < 0 ? [label] : [label.slice(0, at), h('b', { class: 'hot' }, label[at]), label.slice(at + 1)];
   }
 
   function gateway(onQuit) {
@@ -53,7 +66,7 @@ export function classicShell({ state, h, rupees, showDate, today, fyStart, newVo
           info('CURRENT PERIOD', `${showDate(fyStart())} se ${showDate(`${year + 1}-03-31`)}`),
           info('CURRENT DATE', showDate(today()))),
         h('div', { class: 'info-pair' },
-          info('NAME OF COMPANY', state.user.company),
+          info('NAME OF COMPANY', state.company),
           info('DATE OF LAST ENTRY', last ? showDate(last) : 'Koi entry nahi')),
         h('div', { class: 'summary' }, figures().map(([label, value]) => info(label, value))),
       ),
@@ -122,7 +135,7 @@ export function classicShell({ state, h, rupees, showDate, today, fyStart, newVo
         top('Q', 'Quit', onQuit)),
       h('div', { class: 'titlebar' },
         h('span', {}, view() === 'home' ? 'Gateway of Bahi Khata' : h('a', { href: '#home' }, '← Gateway (Esc)')),
-        h('strong', {}, state.user.company)),
+        h('strong', {}, state.company)),
       h('div', { class: 'workspace' },
         h('main', { class: 'page' }, content),
         h('aside', { class: 'keys', 'aria-label': 'Function keys' },
@@ -136,7 +149,9 @@ export function classicShell({ state, h, rupees, showDate, today, fyStart, newVo
           voucher('F9', 'Purchase'),
           side('Alt+F6', 'Credit Note', () => newVoucher('Credit Note'), true),
           side('Alt+F5', 'Debit Note', () => newVoucher('Debit Note'), true),
-          side('Alt+I', 'Item Invoice', go('#invoice/new/sales'), true))),
+          side('Alt+I', 'Item Invoice', go('#invoice/new/sales'), true),
+          Object.entries(DOC_KEYS).map(([key, index]) => side(key, Object.keys(DOC_TYPES)[index], go(`#doc/new/${index}`), true)),
+          side('Y', 'Payroll', go('#payroll'), true))),
       h('footer', { class: 'status' }, `${state.user.email} · ${state.user.role} · Enter: agla field · Ctrl+A: Accept · Esc: wapas · Alt+G: Go To`),
     ];
   }
@@ -148,8 +163,12 @@ export function classicShell({ state, h, rupees, showDate, today, fyStart, newVo
     const { key, target, altKey, ctrlKey, metaKey, shiftKey } = event;
     const stop = () => event.preventDefault();
     // Accept keys belong to entry screens only, not to settings or login forms.
-    const form = ['voucher', 'invoice'].includes(view()) ? document.querySelector('.page form') : null;
+    const form = ['voucher', 'invoice', 'doc'].includes(view()) ? document.querySelector('.page form') : null;
 
+    const combo = `${ctrlKey ? 'Ctrl+' : ''}${altKey ? 'Alt+' : ''}${key}`;
+    if (canWrite() && Object.hasOwn(DOC_KEYS, combo)) return stop(), go(`#doc/new/${DOC_KEYS[combo]}`)();
+    if (altKey && !ctrlKey && canWrite() && event.code === 'KeyC') return stop(), ledgerDialog();
+    if (altKey && !ctrlKey && event.code === 'KeyN') return stop(), go('#tools/calculator')();
     if (altKey && !ctrlKey && event.code === 'KeyG') return stop(), goTo();
     if (altKey && !ctrlKey && event.code === 'KeyK') return stop(), go('#settings')();
     if (altKey && !ctrlKey && event.code === 'KeyP') return stop(), window.print();

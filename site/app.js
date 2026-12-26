@@ -4,7 +4,9 @@
  */
 import {
   GROUPS,
+  DOC_TYPES,
   VOUCHER_TYPES,
+  amountInWords,
   balanceSheet,
   balances,
   formatDrCr,
@@ -15,6 +17,9 @@ import {
 } from './books.js';
 import { businessViews } from './business.js';
 import { classicShell } from './classic.js';
+import { masterViews } from './masters.js';
+import { moreReports } from './reports.js';
+import { toolViews } from './tools.js';
 
 const root = document.getElementById('root');
 const toastBox = document.getElementById('toast');
@@ -25,6 +30,11 @@ const state = {
   ledgers: [],
   vouchers: [],
   items: [],
+  allVouchers: [],
+  masters: [],
+  companies: [],
+  company: '',
+  companyId: '',
   profile: {},
   draft: null,
   filters: { from: '', to: '', type: '' },
@@ -75,7 +85,10 @@ async function api(method, path, body) {
   try {
     res = await fetch(`/api/${path}`, {
       method,
-      headers: body ? { 'content-type': 'application/json' } : {},
+      headers: {
+        ...(body && { 'content-type': 'application/json' }),
+        ...(localStorage.getItem('company') && { 'x-company': localStorage.getItem('company') }),
+      },
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -87,6 +100,10 @@ async function api(method, path, body) {
   if (res.status === 401 && state.user) {
     signedOut();
     renderAuth('login', 'Session khatam ho gaya. Dobara login karein.');
+  }
+  if (data?.code === 'bad_company') {
+    localStorage.removeItem('company');
+    location.reload();
   }
   const err = new Error(data?.error || `Server error (HTTP ${res.status})`);
   err.code = data?.code;
@@ -108,7 +125,10 @@ async function run(button, action) {
 async function loadBooks() {
   const data = await api('GET', 'books');
   state.ledgers = data.ledgers;
-  state.vouchers = data.vouchers;
+  state.allVouchers = data.vouchers;
+  // Optional vouchers, and post-dated ones before their date, stay out of the books.
+  state.vouchers = data.vouchers.filter((v) => !v.meta?.optional && !(v.meta?.postDated && v.date > today()));
+  Object.assign(state, { masters: data.masters, companies: data.companies, company: data.company, companyId: data.companyId });
   state.items = data.items;
   state.profile = data.profile;
   document.body.dataset.role = state.user.role;
@@ -117,6 +137,9 @@ async function loadBooks() {
 function signedOut() {
   Object.assign(state, { user: null, ledgers: [], vouchers: [], items: [], profile: {}, draft: null });
   biz.reset();
+  masters.reset();
+  tools.reset();
+  localStorage.removeItem('company');
   state.filters = { from: '', to: '', type: '' };
 }
 
@@ -253,6 +276,7 @@ function dateFilter(label, key, value) {
 }
 
 function voucherParticulars(v) {
+  if (v.doc) return h('div', {}, v.doc.lines.map((l) => h('div', {}, `${l.name} × ${l.qty}`)));
   const names = (sign) => v.entries.filter((e) => Math.sign(e.amount) === sign).map((e) => ledgerName(e.ledgerId)).join(', ');
   return h('div', {}, h('div', {}, `Dr ${names(1)}`), h('div', {}, `Cr ${names(-1)}`), v.narration && h('div', { class: 'muted small' }, v.narration));
 }
@@ -262,7 +286,7 @@ const voucherTotal = (v) => v.entries.reduce((total, e) => total + Math.max(e.am
 function voucherRows(vouchers) {
   return vouchers.map((v) => [
     showDate(v.date),
-    h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.number}`),
+    h('a', { href: `#voucher/${v.id}` }, `${v.type} #${v.number}${v.meta?.optional ? ' (Optional)' : ''}${v.meta?.postDated ? ' (Post-dated)' : ''}`),
     voucherParticulars(v),
     rupees(voucherTotal(v)),
   ]);
@@ -321,6 +345,7 @@ function freshDraft(type, date = today()) {
     type,
     date,
     narration: '',
+    meta: {},
     lines: [
       { side: 'Dr', ledgerId: dr, amount: '' },
       { side: 'Cr', ledgerId: cr, amount: '' },
@@ -341,6 +366,7 @@ function draftFrom(voucher) {
     type: voucher.type,
     date: voucher.date,
     narration: voucher.narration,
+    meta: { ...voucher.meta },
     lines: voucher.entries.map((e) => ({
       side: e.amount > 0 ? 'Dr' : 'Cr',
       ledgerId: e.ledgerId,
@@ -353,8 +379,9 @@ const signed = (line) => (toPaise(line.amount) ?? 0) * (line.side === 'Dr' ? 1 :
 
 function viewVoucher(id) {
   if (id) {
-    const voucher = state.vouchers.find((v) => v.id === id);
+    const voucher = state.allVouchers.find((v) => v.id === id);
     if (!voucher) return [h('p', {}, 'Voucher nahi mila.')];
+    if (voucher.doc) return masters.viewDoc('edit', id);
     if (voucher.invoice) return biz.invoiceDocument(voucher);
     if (state.draft?.id !== id) state.draft = draftFrom(voucher);
   } else if (!state.draft || state.draft.id) {
@@ -457,6 +484,7 @@ function viewVoucher(id) {
             type: draft.type,
             date: draft.date,
             narration: draft.narration,
+            meta: draft.meta,
             entries: used.map((l) => ({ ledgerId: l.ledgerId, amount: signed(l) })),
           };
           await api(draft.id ? 'PUT' : 'POST', draft.id ? `vouchers/${draft.id}` : 'vouchers', body);
@@ -499,6 +527,7 @@ function viewVoucher(id) {
       h('button', { type: 'button', class: 'btn small', onclick: () => ledgerDialog() }, '+ Naya ledger'),
     ),
     totals,
+    extraDetails(draft),
     h(
       'label',
       { class: 'field' },
@@ -527,6 +556,48 @@ function viewVoucher(id) {
     !draft.id && h('div', { class: 'tabs' }, tabs),
     form,
   ];
+}
+
+/** Cheque, bill ref, cost centre, currency, TDS / TCS, optional and post-dated. */
+function extraDetails(draft) {
+  const meta = draft.meta;
+  const text = (label, key, type = 'text') => field(label, { type, value: meta[key] ?? '', oninput: (e) => (meta[key] = e.target.value) });
+  const check = (label, key) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!meta[key], onchange: (e) => (meta[key] = e.target.checked) }), label);
+  const choose = (label, value, options, onchange) => masters.labelled(label, masters.select({ value: value ?? '', onchange: (e) => onchange(e.target.value) }, options));
+  const tds = meta.tds ?? {};
+  const setTds = (key, value) => {
+    const next = { section: '', partyId: '', base: 0, rate: 0, ...meta.tds, [key]: value };
+    next.amount = Math.round((next.base * next.rate) / 100);
+    meta.tds = next.amount ? next : next.section || next.partyId || next.base || next.rate ? next : undefined;
+    preview.textContent = `TDS / TCS: ${rupees(next.amount)}`;
+  };
+  const preview = h('p', { class: 'muted' }, `TDS / TCS: ${rupees(tds.amount ?? 0)}`);
+  return h('details', { open: Object.keys(meta).length > 0 },
+    h('summary', {}, 'More details (cheque, bill ref, cost centre, currency, TDS)'),
+    h('div', { class: 'row' }, text('Cheque / UTR no.', 'chequeNo'), text('Bill reference', 'billRef'),
+      choose('Cost centre', meta.costCentre, masters.names('costcentre'), (v) => (meta.costCentre = v))),
+    h('div', { class: 'row' },
+      choose('Currency', meta.currency, masters.names('currency'), (v) => {
+        meta.currency = v;
+        meta.fxRate = masters.of('currency').find((c) => c.name === v)?.data.rate;
+        render();
+      }),
+      text('Rate (₹)', 'fxRate'),
+      field('Foreign amount', { value: meta.fxAmount ?? '', oninput: (e) => (meta.fxAmount = e.target.value), onchange: () => {
+        const amount = toPaise(String((Number(meta.fxAmount) * Number(meta.fxRate)).toFixed(2)));
+        if (!amount) return;
+        for (const line of draft.lines.slice(0, 2)) line.amount = (amount / 100).toFixed(2);
+        render();
+      } })),
+    h('div', { class: 'row' },
+      field('TDS/TCS section', { value: tds.section ?? '', oninput: (e) => setTds('section', e.target.value) }),
+      choose('Deductee / party', tds.partyId, [['', '—'], ...state.ledgers.map((l) => [l.id, l.name])], (v) => setTds('partyId', v)),
+      field('Base amount', { value: tds.base ? tds.base / 100 : '', oninput: (e) => setTds('base', toPaise(e.target.value || '0') ?? 0) }),
+      field('Rate %', { value: tds.rate || '', oninput: (e) => setTds('rate', Number(e.target.value) || 0) })),
+    preview,
+    check('Optional voucher (books me nahi ginega)', 'optional'),
+    check('Post-dated (tarikh aane par ginega)', 'postDated'),
+  );
 }
 
 function switchType(type) {
@@ -563,7 +634,7 @@ function deleteVoucherButton(voucher) {
 
 function viewDayBook() {
   const { from, to, type } = state.filters;
-  const list = state.vouchers.filter(
+  const list = state.allVouchers.filter(
     (v) => (!from || v.date >= from) && (!to || v.date <= to) && (!type || v.type === type),
   );
   return [
@@ -587,7 +658,7 @@ function viewDayBook() {
             },
           },
           h('option', { value: '' }, 'Sab'),
-          VOUCHER_TYPES.map((t) => h('option', { value: t }, t)),
+          [...VOUCHER_TYPES, ...Object.keys(DOC_TYPES)].map((t) => h('option', { value: t }, t)),
         ),
       ),
       printButton(),
@@ -692,7 +763,7 @@ function viewLedgers() {
       h('a', { href: `#ledger/${ledger.id}` }, ledger.name),
       ledger.group,
       formatDrCr(bal.get(ledger.id).closing),
-      h('div', { class: 'row end' }, h('button', { class: 'btn small write', onclick: () => ledgerDialog(ledger) }, 'Edit'), remove),
+      h('div', { class: 'row end' }, h('button', { class: 'btn small write', onclick: () => ledgerDialog(ledger) }, 'Edit'), h('button', { class: 'btn small write', onclick: () => masters.ledgerDetails(ledger) }, 'Details'), remove),
     ];
   });
   return [
@@ -815,7 +886,24 @@ function viewReports(kind = 'trial') {
 
 /* ── shell + router ──────────────────────────────────────── */
 
-const biz = businessViews({ state, h, field, table, col, num, rupees, showDate, today, toast, api, run, loadBooks, render, ledgerDialog });
+const ui = { state, h, field, table, col, num, rupees, showDate, today, fyStart, toast, api, run, loadBooks, render, ledgerDialog };
+const masters = masterViews(ui);
+const biz = businessViews({ ...ui, masters, amountInWords });
+const tools = toolViews({ ...ui, download: biz.download, switchCompany });
+const viewMore = moreReports({ ...ui, csvButton: biz.csvButton, download: biz.download }, masters);
+
+function switchCompany(id) {
+  localStorage.setItem('company', id);
+  state.draft = null;
+  biz.reset();
+  masters.reset();
+  tools.reset();
+  run(null, async () => {
+    await loadBooks();
+    location.hash = '#home';
+    render();
+  });
+}
 
 const VIEWS = {
   home: viewHome,
@@ -827,6 +915,11 @@ const VIEWS = {
   invoice: biz.viewInvoice,
   items: biz.viewItems,
   settings: biz.viewSettings,
+  masters: (kind) => masters.viewMasters(kind),
+  doc: (mode, value) => masters.viewDoc(mode, value),
+  payroll: () => masters.viewPayroll(),
+  more: (key) => viewMore(key),
+  tools: (key) => tools.view(key),
 };
 
 const route = () => location.hash.slice(1).split('/');

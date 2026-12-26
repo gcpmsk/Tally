@@ -24,6 +24,32 @@ export const GROUPS = {
   'Purchase Accounts': { nature: 'expense', direct: true },
   'Direct Expenses': { nature: 'expense', direct: true },
   'Indirect Expenses': { nature: 'expense', direct: false },
+  'Reserves & Surplus': { nature: 'liability' },
+  'Branch / Divisions': { nature: 'liability' },
+  'Bank OD A/c': { nature: 'liability' },
+  'Secured Loans': { nature: 'liability' },
+  'Unsecured Loans': { nature: 'liability' },
+  Provisions: { nature: 'liability' },
+  'Suspense A/c': { nature: 'liability' },
+  'Deposits (Asset)': { nature: 'asset' },
+  'Loans & Advances (Asset)': { nature: 'asset' },
+  'Misc. Expenses (Asset)': { nature: 'asset' },
+};
+
+/** Vouchers that carry no accounts. 1 / -1 = goods in / out, 0 = order only. */
+export const DOC_TYPES = {
+  'Sales Order': 0,
+  'Purchase Order': 0,
+  'Delivery Note': -1,
+  'Receipt Note': 1,
+  'Rejections In': 1,
+  'Rejections Out': -1,
+  'Material In': 1,
+  'Material Out': -1,
+  'Job Work In Order': 0,
+  'Job Work Out Order': 0,
+  'Stock Journal': 'journal',
+  'Physical Stock': 'count',
 };
 
 export const VOUCHER_TYPES = ['Payment', 'Receipt', 'Contra', 'Journal', 'Sales', 'Purchase', 'Credit Note', 'Debit Note'];
@@ -53,45 +79,74 @@ export function computeInvoice(lines, interstate = false) {
   return { lines: out, taxable, cgst, sgst, igst, roundOff: total - exact, total };
 }
 
+const round3 = (n) => Math.round(n * 1000) / 1000;
+
+/**
+ * Every stock movement in date order. `qty` is signed; `cost` / `costQty` feed
+ * the weighted average. An invoice made against a delivery / receipt note
+ * (`invoice.tracking`) moves no goods again.
+ */
+export function movements(items, vouchers, to = '') {
+  const invoiced = new Set(vouchers.map((v) => v.invoice?.tracking).filter(Boolean));
+  const list = items.map((i) => ({ itemId: i.id, date: '', qty: i.openingQty, godown: i.godown || '', batch: '', cost: 0, costQty: 0 }));
+  const sorted = vouchers.filter((v) => (v.invoice || v.doc) && (!to || v.date <= to)).sort((a, b) => a.date.localeCompare(b.date));
+  for (const v of sorted) {
+    const add = (l, qty, cost = 0, costQty = 0) =>
+      list.push({ itemId: l.itemId, date: v.date, qty, cost, costQty, godown: l.godown || '', batch: l.batch || '', expiry: l.expiry || '', v });
+    if (v.invoice) {
+      const kind = INVOICE_KINDS[v.invoice.kind];
+      const buying = kind.group === 'Purchase Accounts';
+      for (const l of v.invoice.lines) {
+        add(l, v.invoice.tracking ? 0 : kind.stock * l.qty, buying ? kind.stock * l.taxable : 0, buying ? kind.stock * l.qty : 0);
+      }
+      continue;
+    }
+    const effect = DOC_TYPES[v.type];
+    for (const l of v.doc.lines) {
+      if (effect === 'count') {
+        const book = list
+          .filter((m) => m.itemId === l.itemId && (!l.godown || m.godown === l.godown) && (!l.batch || m.batch === l.batch))
+          .reduce((t, m) => t + m.qty, 0);
+        add(l, round3(l.qty - book));
+        continue;
+      }
+      const sign = effect === 'journal' ? (l.dir === 'in' ? 1 : -1) : effect;
+      if (!sign) continue;
+      const costs = sign > 0 && l.rate > 0 && (effect === 'journal' || (v.type === 'Receipt Note' && !invoiced.has(v.id)));
+      add(l, sign * l.qty, costs ? Math.round(l.qty * l.rate) : 0, costs ? l.qty : 0);
+    }
+  }
+  return list;
+}
+
 /** Quantities and value per item, at weighted average cost. */
 export function stockSummary(items, vouchers, { from = '', to = '' } = {}) {
+  const all = movements(items, vouchers, to);
   return items.map((item) => {
-    let costQty = item.openingQty;
-    let costValue = Math.round(item.openingQty * item.openingRate);
-    let openingQty = item.openingQty;
-    let beforeQty = costQty;
-    let beforeValue = costValue;
-    let inQty = 0;
-    let outQty = 0;
-    for (const v of vouchers) {
-      if (!v.invoice || (to && v.date > to)) continue;
-      const kind = INVOICE_KINDS[v.invoice.kind];
-      const before = from && v.date < from;
-      for (const l of v.invoice.lines) {
-        if (l.itemId !== item.id) continue;
-        if (before) openingQty += kind.stock * l.qty;
-        else if (kind.stock > 0) inQty += l.qty;
-        else outQty += l.qty;
-        // Only purchases and purchase returns change the average cost.
-        if (kind.group === 'Purchase Accounts') {
-          costQty += kind.stock * l.qty;
-          costValue += kind.stock * l.taxable;
-          if (before) {
-            beforeQty += kind.stock * l.qty;
-            beforeValue += kind.stock * l.taxable;
-          }
-        }
+    const opening = Math.round(item.openingQty * item.openingRate);
+    let [costQty, costValue, openingQty, inQty, outQty] = [item.openingQty, opening, 0, 0, 0];
+    let [beforeQty, beforeValue] = [costQty, costValue];
+    for (const m of all) {
+      if (m.itemId !== item.id) continue;
+      const before = !m.date || (from && m.date < from);
+      if (before) openingQty += m.qty;
+      else if (m.qty > 0) inQty += m.qty;
+      else outQty -= m.qty;
+      costQty += m.costQty;
+      costValue += m.cost;
+      if (before) {
+        beforeQty += m.costQty;
+        beforeValue += m.cost;
       }
     }
     const value = (qty, q, total) => (qty > 0 && q > 0 ? Math.round((qty * total) / q) : 0);
-    const round = (n) => Math.round(n * 1000) / 1000;
-    const closingQty = round(openingQty + inQty - outQty);
+    const closingQty = round3(openingQty + inQty - outQty);
     return {
       item,
-      openingQty: round(openingQty),
-      openingValue: from ? value(openingQty, beforeQty, beforeValue) : Math.round(item.openingQty * item.openingRate),
-      inQty: round(inQty),
-      outQty: round(outQty),
+      openingQty: round3(openingQty),
+      openingValue: from ? value(openingQty, beforeQty, beforeValue) : opening,
+      inQty: round3(inQty),
+      outQty: round3(outQty),
       closingQty,
       closingValue: value(closingQty, costQty, costValue),
     };
@@ -278,4 +333,80 @@ export function balanceSheet(ledgers, vouchers, to = '', items = []) {
   if (openingDiff < 0) assets.push({ name: 'Opening balance difference', group: '—', amount: -openingDiff });
 
   return { assets, liabilities, totalAssets: sum(assets), totalLiabilities: sum(liabilities) };
+}
+
+/** One month's pay. PF on basic up to ₹15,000; ESI when gross is up to ₹21,000. */
+export function payslip(e, present, days) {
+  const part = (amount) => Math.round(((amount || 0) * present) / days);
+  const [basic, hra, other] = [part(e.basic), part(e.hra), part(e.other)];
+  const gross = basic + hra + other;
+  const rupee = (n) => Math.round(n / 100) * 100;
+  const pfWage = Math.min(basic, 1_500_000);
+  const covered = e.esi && (e.basic || 0) + (e.hra || 0) + (e.other || 0) <= 2_100_000;
+  const pf = e.pf ? rupee(pfWage * 0.12) : 0;
+  const esi = covered ? Math.ceil((gross * 0.0075) / 100) * 100 : 0;
+  const pt = gross ? e.pt || 0 : 0;
+  return {
+    basic, hra, other, gross, pf, esi, pt,
+    net: gross - pf - esi - pt,
+    employerPf: pf,
+    employerEsi: covered ? Math.ceil((gross * 0.0325) / 100) * 100 : 0,
+  };
+}
+
+/** 1234567.50 rupees (given in paise) → "Rupees Twelve Lakh … Only", Indian style. */
+export function amountInWords(paise) {
+  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen',
+    'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const two = (n) => (n < 20 ? ones[n] : `${tens[Math.floor(n / 10)]} ${ones[n % 10]}`);
+  const words = (n) => {
+    const out = [];
+    if (n >= 1e7) {
+      out.push(words(Math.floor(n / 1e7)), 'Crore');
+      n %= 1e7;
+    }
+    for (const [size, name] of [[1e5, 'Lakh'], [1e3, 'Thousand'], [100, 'Hundred']]) {
+      if (n >= size) out.push(two(Math.floor(n / size)), name);
+      n %= size;
+    }
+    out.push(two(n));
+    return out.join(' ').replace(/\s+/g, ' ').trim();
+  };
+  const total = Math.abs(Math.round(paise));
+  const rest = total % 100;
+  return `Rupees ${words(Math.floor(total / 100)) || 'Zero'}${rest ? ` and ${two(rest).trim()} Paise` : ''} Only`;
+}
+
+/** "12+5*(3-1)" → 22. Returns null for anything else (no eval: CSP forbids it). */
+export function calculate(text) {
+  const tokens = String(text).replace(/[,\s]/g, '').match(/\d+\.?\d*|\.\d+|[-+*/()%]|./g) ?? [];
+  let at = 0;
+  const factor = () => {
+    const t = tokens[at++];
+    if (t === '-') return -factor();
+    if (t === '(') {
+      const v = sum();
+      if (tokens[at++] !== ')') return NaN;
+      return v;
+    }
+    let v = /^[\d.]+$/.test(t ?? '') ? Number(t) : NaN;
+    while (tokens[at] === '%') {
+      at += 1;
+      v /= 100;
+    }
+    return v;
+  };
+  const term = () => {
+    let v = factor();
+    while (tokens[at] === '*' || tokens[at] === '/') v = tokens[at++] === '*' ? v * factor() : v / factor();
+    return v;
+  };
+  const sum = () => {
+    let v = term();
+    while (tokens[at] === '+' || tokens[at] === '-') v = tokens[at++] === '+' ? v + term() : v - term();
+    return v;
+  };
+  const value = sum();
+  return at === tokens.length && Number.isFinite(value) ? Math.round(value * 1e6) / 1e6 : null;
 }

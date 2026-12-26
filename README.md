@@ -22,7 +22,8 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 - Kai companies, Owner / Staff / Viewer users, Edit Log, backup aur restore
 - POS billing (cash, barcode, receipt), bill ko WhatsApp / email par bhejne ka link
 - GSTR-2B JSON matching, PF ECR file, salary tax aur gratuity ka andaza, FIFO stock value, password wala backup
-- Tally XML import / export (item lines aur stock vouchers ke saath), Excel (CSV) import / export, budget CSV import, calculator
+- Cess, reverse charge, composition, GSTR-9 working, job work, comparative, group company, invoice PDF share, Hindi menu
+- Tally XML import / export (bill-wise, cost centre, BOM, price list, employees, item lines aur stock vouchers ke saath), Excel (CSV) import / export, budget CSV import, calculator
 - Pay heads, attendance, TDS 26Q / 24Q working sheet, Split Company, Tally se aaye item bill ka edit
 
 ## Tally se poora data lana

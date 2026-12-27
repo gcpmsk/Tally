@@ -1,7 +1,7 @@
 /** "Display More Reports": books, inventory, statutory, payroll and exception reports. */
 import { trackedLines, unbilled, DOC_TYPES, GROUPS, balances, formatDrCr, formatMoney, movements, numberOf, outstanding, profitAndLoss, stockSummary, amountInWords } from './books.js';
 import { addedReports } from './more.js';
-import { pendingOrders } from './more-logic.js';
+import { dailyBalances, pendingOrders } from './more-logic.js';
 import { advancedReports } from './advanced.js';
 
 export function moreReports(ui, masters) {
@@ -299,19 +299,35 @@ export function moreReports(ui, masters) {
 
   /* ── exceptions ── */
 
-  function negative() {
-    const bal = balances(state.ledgers, state.vouchers);
+  function daily(p) {
+    const rows = dailyBalances(state.ledgers.filter(cashBank), state.vouchers, p);
+    return grid('daily-balances', ['Ledger', 'Date', 'Opening', 'Debit', 'Credit', 'Closing', 'Exception'],
+      rows.map(r => [h('a', { href: `#ledger/${r.ledger.id}` }, r.ledger.name), showDate(r.date),
+        formatDrCr(r.opening), { p: r.debit }, { p: r.credit }, formatDrCr(r.closing),
+        r.closing < 0 && r.ledger.group === 'Cash-in-Hand' ? 'Negative cash' : '']));
+  }
+
+  function inactive(p) {
+    const bal = balances(state.ledgers, state.vouchers, p);
+    return grid('inactive-ledgers', ['Ledger', 'Group', 'Balance'], state.ledgers.filter(l => {
+      const row = bal.get(l.id);
+      return !row.debit && !row.credit;
+    }).map(l => [h('a', { href: `#ledger/${l.id}` }, l.name), l.group, formatDrCr(bal.get(l.id).closing)]));
+  }
+
+  function negative(p) {
+    const bal = balances(state.ledgers, state.vouchers, p);
     return [
       h('h3', {}, 'Negative stock'),
-      grid('negative-stock', ['Item', 'Closing'], stockSummary(state.items, state.vouchers).filter((r) => r.closingQty < 0).map((r) => [r.item.name, r.closingQty])),
+      grid('negative-stock', ['Item', 'Closing'], stockSummary(state.items, state.vouchers, p).filter((r) => r.closingQty < 0).map((r) => [r.item.name, r.closingQty])),
       h('h3', {}, 'Negative cash / bank'),
-      grid('negative-cash', ['Ledger', 'Balance'], state.ledgers.filter((l) => l.group === 'Cash-in-Hand' && bal.get(l.id).closing < 0).map((l) => [l.name, formatDrCr(bal.get(l.id).closing)])),
+      grid('negative-cash', ['Ledger', 'Balance'], state.ledgers.filter((l) => cashBank(l) && bal.get(l.id).closing < 0).map((l) => [l.name, formatDrCr(bal.get(l.id).closing)])),
       h('h3', {}, 'Credit limit paar'),
       grid('credit-limit', ['Party', 'Balance', 'Limit'], state.ledgers.filter((l) => extra('ledgerx', l.id).creditLimit > 0 && bal.get(l.id).closing > extra('ledgerx', l.id).creditLimit).map((l) => [l.name, formatDrCr(bal.get(l.id).closing), { p: extra('ledgerx', l.id).creditLimit }])),
     ];
   }
 
-  const parked = (flag) => grid(flag, ['Tarikh', 'Voucher', 'Amount'], state.allVouchers.filter((v) => v.meta?.[flag]).map((v) => [showDate(v.date), link(v), { p: total(v) }]));
+  const parked = (flag, p) => grid(flag, ['Tarikh', 'Voucher', 'Amount'], state.allVouchers.filter((v) => v.meta?.[flag] && inRange(v, p)).map((v) => [showDate(v.date), link(v), { p: total(v) }]));
 
   /* ── dashboard ── */
 
@@ -341,6 +357,7 @@ export function moreReports(ui, masters) {
     ['Dashboard', [['dashboard', 'Dashboard', dashboard], ['statistics', 'Statistics', statistics]]],
     ['Account Books', [
       ['cashbank', 'Cash / Bank Book', (p) => book(['Cash-in-Hand', 'Bank Accounts', 'Bank OD A/c'], p)],
+      ['daily', 'Cash / Bank Daily Break-up', daily],
       ['groups', 'Group Summary', groupSummary],
       ['sales', 'Sales Register', (p) => register(['Sales'], p)],
       ['purchase', 'Purchase Register', (p) => register(['Purchase'], p)],
@@ -371,7 +388,9 @@ export function moreReports(ui, masters) {
           [...Object.entries(m.data.leaves?.[name] || {}), ...Object.entries(m.data.production?.[name] || {})].map(([k,v]) => `${k}: ${v}`).join(', ')])))], ['paysheet', 'Pay Sheet / PF / ESI', paySheet], ['payslips', 'Pay Slips', paySlips], ['tcs27eq', 'TCS 27EQ working', p => tds26q(p, 'TCS')], ['tds26q', 'TDS 26Q working', tds26q], ['tds24q', 'TDS 24Q working', tds24q]]],
     ...addedReports({ ...ui, grid, inRange }),
     ...advancedReports({ ...ui, grid, inRange }, masters),
-    ['Exception Reports', [['negative', 'Negative Stock / Cash / Credit', negative], ['optional', 'Optional Vouchers', () => parked('optional')], ['postdated', 'Post-dated Vouchers', () => parked('postDated')]]],
+    ['Exception Reports', [['negative', 'Negative Stock / Cash / Credit', negative], ['inactive', 'Ledgers without Transactions', inactive],
+      ['cancelled', 'Cancelled Vouchers', p => parked('cancelled', p)], ['optional', 'Optional Vouchers', p => parked('optional', p)],
+      ['postdated', 'Post-dated Vouchers', p => parked('postDated', p)]]],
   ];
 
   return function viewMore(key) {

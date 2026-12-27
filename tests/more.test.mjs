@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computeInvoice, gstSummary } from '../site/books.js';
-import { cmp08, compare, consolidate, gstr9, jobWork, yearBack } from '../site/more-logic.js';
+import { dailyBalances, cmp08, compare, consolidate, gstr9, jobWork, yearBack } from '../site/more-logic.js';
 import { jpegPdf } from '../site/pdf.js';
 
 const line = { qty: 1, rate: 10000, disc: 0, gst: 18, cessRate: 12 };
@@ -38,4 +38,16 @@ test('PDF cross-reference points at its objects', () => {
   const offsets = [...text.matchAll(/^(\d{10}) 00000 n /gm)].map((m) => Number(m[1]));
   assert.equal(offsets.length, 5);
   offsets.forEach((at, i) => assert.ok(text.slice(at).startsWith(`${i + 1} 0 obj`)));
+});
+
+test('daily cash rolls opening forward, groups by day and reveals temporary shortfalls', () => {
+  const ledger = { id: 'cash', opening: 500 };
+  const entry = (date, amount) => ({ date, entries: [{ ledgerId: ledger.id, amount }] });
+  const rows = dailyBalances([ledger], [entry('2026-04-02', 300), entry('2026-03-31', 100),
+    entry('2026-04-01', -900), entry('2026-04-01', 200), entry('2026-04-03', 1000)],
+    { from: '2026-04-01', to: '2026-04-02' });
+  assert.deepEqual(rows, [
+    { ledger, date: '2026-04-01', opening: 600, debit: 200, credit: 900, closing: -100 },
+    { ledger, date: '2026-04-02', opening: -100, debit: 300, credit: 0, closing: 200 },
+  ]);
 });

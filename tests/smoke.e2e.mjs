@@ -51,12 +51,17 @@ async function step(name, run) {
 try {
   await step('sign up and land on the Gateway', async () => {
     await page.goto(BASE);
+    assert.equal(await page.locator('.auth h1').innerText(), 'Tally Avinash');
+    assert.equal(await page.locator('.auth > :last-child').innerText(), 'Developer by Avinash');
+    assert.equal(await page.locator('.auth a[href*="pc"]').count(), 0);
     await page.getByRole('button', { name: 'Naya account' }).click();
     await page.fill('input[name=company]', 'Smoke Test Traders');
     await page.fill('input[name=email]', `smoke-${Date.now()}@example.com`);
     await page.fill('input[name=password]', 'smoke-test-123');
     await page.click('button[type=submit]');
     await page.waitForSelector('.gateway');
+    assert.equal(await page.title(), 'Tally All');
+    assert.equal(await page.locator('.brand').innerText(), 'Tally All');
   });
 
   await step('layout: top menu, split Gateway, right button bar, yellow highlight', async () => {
@@ -308,7 +313,7 @@ try {
   });
 
   await step('every screen and top menu opens without an error', async () => {
-    for (const hash of ['#more/notes', '#more/tcs27eq', '#more/attendance', '#tools/cheques', '#masters/tcsnature', '#masters/production', '#create', '#alter', '#alter/group', '#alter/item', '#alter/unit', '#chart', '#chart/stock', '#company', '#settings/features', '#settings/config', '#settings/users', '#masters',
+    for (const hash of ['#more/daily', '#more/inactive', '#more/cancelled', '#more/negative', '#more/notes', '#more/tcs27eq', '#more/attendance', '#tools/cheques', '#masters/tcsnature', '#masters/production', '#create', '#alter', '#alter/group', '#alter/item', '#alter/unit', '#chart', '#chart/stock', '#company', '#settings/features', '#settings/config', '#settings/users', '#masters',
       '#masters/unit', '#masters/bom', '#masters/group', '#masters/godown', '#ledgers', '#items', '#daybook', '#reports/pl', '#reports/gst', '#reports/outstanding', '#more', '#more/dashboard', '#more/ratios',
       '#more/groups', '#more/bills', '#more/godown', '#more/batch', '#more/mfg', '#more/cashbank', '#more/cashflow', '#group/Current%20Assets', '#group/Capital%20Account/bs', '#more/stockgroups', '#tools', '#tools/data', '#tools/company', '#tools/banking', '#extra', '#payroll', '#invoice/new/purchase', '#doc/new/0']) {
       await go(hash);

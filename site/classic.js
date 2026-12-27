@@ -15,7 +15,7 @@ export const tallyDate = (iso, long = false) => {
 };
 const weekday = (iso) => DAYS[new Date(`${iso}T00:00:00Z`).getUTCDay()];
 
-const TITLES = { home: 'Gateway of Bahi Khata', voucher: 'Accounting Voucher', invoice: 'Item Invoice', doc: 'Inventory Voucher', daybook: 'Day Book', ledgers: 'Ledgers', ledger: 'Ledger Vouchers', reports: 'Reports',
+const TITLES = { home: 'Gateway of Tally All', voucher: 'Accounting Voucher', invoice: 'Item Invoice', doc: 'Inventory Voucher', daybook: 'Day Book', ledgers: 'Ledgers', ledger: 'Ledger Vouchers', reports: 'Reports',
   items: 'Stock Items', settings: 'Company Features / Configuration', masters: 'Masters', payroll: 'Payroll Voucher', more: 'Display More Reports', tools: 'Utilities', extra: 'POS & Extra Tools',
   group: 'Group Summary', stockitem: 'Stock Item Vouchers', create: 'Master Creation', alter: 'Master Alteration', chart: 'Chart of Accounts', company: 'Select Company' };
 
@@ -90,7 +90,7 @@ export function classicShell(app) {
       h(
         'nav',
         { class: 'menu', 'aria-label': 'Gateway' },
-        h('h2', {}, 'Gateway of Bahi Khata'),
+        h('h2', {}, 'Gateway of Tally All'),
         MENU.map(([title, items]) => [
           h('h3', {}, title),
           items.filter(allowed).map(([key, label, action]) => h('button', { type: 'button', class: 'menu-item', onclick: action }, hot(key, label))),
@@ -142,7 +142,7 @@ export function classicShell(app) {
       ['Alt+K Company · Alt+Y Data · Alt+Z Exchange', () => {}], ['Alt+O Import · Alt+E Export · Alt+M E-Mail · Alt+P Print', () => {}],
       ['Note'],
       ['Kuch browser F11 / F12 / F6 apne paas rakhte hain — tab daayin taraf ka button dabayein.', () => {}],
-      ['Bahi Khata Tally Solutions ka product nahi hai.', () => {}],
+      ['Developer by Avinash', () => {}],
     ], { className: 'help' });
   }
 
@@ -190,7 +190,7 @@ export function classicShell(app) {
     const type = view() === 'voucher' ? state.draft?.type : null;
     const voucher = (key, name) => !blocked().includes(name) && side(key, name, () => newVoucher(name), true, type === name);
     return [
-      h('header', { class: 'topbar' }, h('strong', { class: 'brand' }, 'Bahi Khata'), h('nav', { class: 'topmenu', 'aria-label': 'Top menu' }, TOP.map(top))),
+      h('header', { class: 'topbar' }, h('strong', { class: 'brand' }, 'Tally All'), h('nav', { class: 'topmenu', 'aria-label': 'Top menu' }, TOP.map(top))),
       h('div', { class: 'titlebar' },
         h('span', {}, view() === 'home' ? TITLES.home : h('a', { href: '#home' }, TITLES[view()] ?? 'Gateway')),
         h('strong', {}, state.company),

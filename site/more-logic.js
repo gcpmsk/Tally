@@ -174,3 +174,31 @@ export function consolidate(companies, to, today) {
   });
   return [...rows.values()].filter((r) => r.amounts.some(Boolean)).sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
 }
+
+/** Posted cash/bank entries by transaction date; earlier activity rolls into opening. */
+export function dailyBalances(ledgers, vouchers, { from, to }) {
+  const accounts = new Map(ledgers.map(l => [l.id, { ledger: l, opening: l.opening, days: new Map() }]));
+  for (const v of vouchers) {
+    if (to && v.date > to) continue;
+    for (const { ledgerId, amount } of v.entries) {
+      const account = accounts.get(ledgerId);
+      if (!account) continue;
+      if (from && v.date < from) { account.opening += amount; continue; }
+      const day = account.days.get(v.date) ?? { debit: 0, credit: 0 };
+      if (amount > 0) day.debit += amount;
+      else day.credit -= amount;
+      account.days.set(v.date, day);
+    }
+  }
+  const rows = [];
+  for (const account of accounts.values()) {
+    let opening = account.opening;
+    for (const date of [...account.days.keys()].sort()) {
+      const { debit, credit } = account.days.get(date);
+      const closing = opening + debit - credit;
+      rows.push({ ledger: account.ledger, date, opening, debit, credit, closing });
+      opening = closing;
+    }
+  }
+  return rows;
+}

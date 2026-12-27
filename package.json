@@ -1,5 +1,5 @@
 {
-  "name": "bahi-khata",
+  "name": "tally-all",
   "version": "3.0.0",
   "private": true,
   "description": "Browser-based bookkeeping with login (Cloudflare Pages Functions + D1), plus a verified TallyPrime installer download page at /pc.",

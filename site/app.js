@@ -1,5 +1,5 @@
 /**
- * Bahi Khata web app: login, vouchers, ledgers and reports.
+ * Tally All web app: login, vouchers, ledgers and reports.
  * All user text goes into the page through h(), never through innerHTML.
  */
 import { buttons, customFields } from './addons.js';
@@ -177,6 +177,7 @@ function field(label, attrs) {
 }
 
 function renderAuth(mode = 'login', message = '') {
+  document.title = 'Tally Avinash — Web Login';
   const isSignup = mode === 'signup' && state.signupOpen;
   const error = h('p', { class: 'error', role: 'alert' }, message);
   const submit = h('button', { class: 'btn primary wide', type: 'submit' }, isSignup ? 'Account banayein' : 'Login');
@@ -226,11 +227,11 @@ function renderAuth(mode = 'login', message = '') {
     h(
       'main',
       { class: 'auth' },
-      h('div', { class: 'logo' }, 'B'),
-      h('h1', {}, 'Bahi Khata'),
+      h('div', { class: 'logo' }, 'T'),
+      h('h1', {}, 'Tally Avinash'),
       h('p', { class: 'muted' }, 'Browser se accounting — phone ya computer, kuch install nahi karna.'),
       h('div', { class: 'card' }, h('div', { class: 'tabs' }, tab('login', 'Login'), state.signupOpen && tab('signup', 'Naya account')), form),
-      h('p', { class: 'muted small' }, 'Ye Tally Solutions ka product ya TallyPrime nahi hai. ', h('a', { href: 'pc.html' }, 'TallyPrime PC installer →')),
+      h('p', { class: 'muted small' }, 'Developer by Avinash'),
     ),
   );
 }
@@ -240,7 +241,7 @@ function renderNoDatabase() {
     h(
       'main',
       { class: 'auth' },
-      h('div', { class: 'logo' }, 'B'),
+      h('div', { class: 'logo' }, 'T'),
       h('h1', {}, 'Bas ek step baaki hai'),
       h(
         'div',
@@ -249,14 +250,14 @@ function renderNoDatabase() {
         h(
           'ol',
           {},
-          h('li', {}, 'Storage & Databases → D1 → Create database. Naam: bahi-khata'),
+          h('li', {}, 'Storage & Databases → D1 → Create database. Naam: tally-all'),
           h('li', {}, 'Workers & Pages → apna project → Settings → Bindings → Add → D1 database'),
-          h('li', {}, 'Variable name: DB (bade akshar me), Database: bahi-khata → Save'),
+          h('li', {}, 'Variable name: DB (bade akshar me), Database: apna D1 database → Save'),
           h('li', {}, 'Deployments → sabse upar wale par ⋯ → Retry deployment'),
         ),
         h('button', { class: 'btn primary wide', onclick: () => location.reload() }, 'Ho gaya — dobara check karein'),
       ),
-      h('p', { class: 'muted small' }, h('a', { href: 'pc.html' }, 'TallyPrime PC installer →')),
+      h('p', { class: 'muted small' }, 'Developer by Avinash'),
     ),
   );
 }
@@ -1334,6 +1335,7 @@ const route = () => location.hash.slice(1).split('/');
 
 function render() {
   if (!state.user) return;
+  document.title = 'Tally All';
   const [name, param, extra] = route();
   const view = Object.hasOwn(VIEWS, name) ? name : 'home';
   // Keep the cursor where it was when a screen redraws itself.

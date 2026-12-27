@@ -1,4 +1,4 @@
-# Bahi Khata — browser se accounting (login ke saath)
+# Tally All — browser se accounting (login ke saath)
 
 Phone ya computer ke browser me login karke hisaab-kitaab. Kuch install nahi karna.
 Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
@@ -22,6 +22,7 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 - Masters: Groups, Ledgers, Cost Centres, Currencies, Budgets, Units, Stock Groups, Items, Godowns, Price Levels, BOM, Employees
 - GST item invoice, godown / batch / expiry, barcode, price level
 - Payroll voucher, pay slips, PF / ESI
+- Display More Reports: Cash / Bank Daily Break-up (transaction dates), Ledgers without Transactions aur Cancelled Vouchers; Excel aur print ke saath.
 - Reports: Balance Sheet, P&L, Trial Balance, Day Book, registers, cash / fund flow, ratios, budget, interest, bill-wise, stock reports, exceptions, dashboard
 - Tally jaisi Balance Sheet (Liabilities baayein, Assets daayein, Profit & Loss A/c ka Opening + Current Period), Trading + Profit & Loss A/c, Trial Balance (Group-wise / Ledger-wise, Opening, Debit, Credit, Closing Dr / Cr), Alt+F1 Detailed / Condensed
 - Har report se drill-down: group → ledger → asli voucher (Enter ya tap), Esc se wapas, filter wahi rehte hain

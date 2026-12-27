@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Build the static site into dist/: the Bahi Khata web app (index.html), the PC
+ * Build the static site into dist/: the Tally All web app (index.html), the PC
  * installer page (pc.html) and, only with WITH_INSTALLER=1, the installer parts. The API in functions/ is
  * picked up by Cloudflare Pages directly and needs no build step.
  *

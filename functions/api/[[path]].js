@@ -1,6 +1,6 @@
 import { tdsDue } from '../../site/more-logic.js';
 /**
- * Bahi Khata API — Cloudflare Pages Function, served at /api/*.
+ * Tally All API — Cloudflare Pages Function, served at /api/*.
  *
  * Needs one D1 binding called `DB` (see docs/CLOUDFLARE.md). Tables are created
  * automatically on first use, so there is no SQL to run by hand.

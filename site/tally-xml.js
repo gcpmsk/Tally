@@ -1,6 +1,6 @@
 import { checkPayHead } from './books.js';
 /**
- * Tally XML ⇄ Bahi Khata data. Tally writes debit amounts as NEGATIVE numbers,
+ * Tally XML ⇄ Tally All data. Tally writes debit amounts as NEGATIVE numbers,
  * this app stores debit as positive, so signs are flipped both ways.
  * No DOM needed: the small parser below also runs in Node tests.
  */

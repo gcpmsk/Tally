@@ -1,5 +1,6 @@
 /** Masters, stock / order vouchers and payroll screens. */
 import { DOC_TYPES, INVOICE_KINDS, VOUCHER_TYPES, checkPayHead, computeManufacture, groupLabel, groupList, priceName, rootGroup, stockSummary, toPaise, payslip } from './books.js';
+import { pendingOrders } from './more-logic.js';
 import { salaryTax } from './extras-logic.js';
 
 export function masterViews(ui) {
@@ -71,9 +72,9 @@ export function masterViews(ui) {
   const parents = (kind, self) => [['', 'Primary'], ...of(kind).filter((m) => m.id !== self?.id).map((m) => [m.name, m.name])];
   const MASTERS = {
     group: ['Groups', (m) => [['name', 'Name'], ['under', 'Under', 'select', groupNames(m), 'group']]],
-    costcentre: ['Cost Centres', () => [['name', 'Naam'], ['category', 'Cost Category']]],
+    costcentre: ['Cost Centres', () => [['name', 'Naam'], ['category', 'Cost Category', 'select', names('costcategory')]]],
     currency: ['Currencies', () => [['name', 'Code (USD, AED…)'], ['symbol', 'Symbol'], ['rate', 'Rate of exchange (₹)', 'number']]],
-    budget: ['Budgets', () => [['name', 'Budget naam'], ['ledgerId', 'Ledger', 'select', ledgers()], ['from', 'Se', 'date'], ['to', 'Tak', 'date'], ['amount', 'Budget amount', 'money']]],
+    budget: ['Budgets', () => [['name', 'Budget naam'], ['ledgerId', 'Ledger / Group', 'select', [...ledgers(), ...groupNames().map(([g]) => ['group:' + g, 'Group: ' + g])]], ['from', 'Se', 'date'], ['to', 'Tak', 'date'], ['amount', 'Budget amount', 'money']]],
     unit: ['Units', () => [['name', 'Symbol'], ['type', 'Type'], ['formal', 'Formal name'], ['uqc', 'UQC'], ['decimals', 'Decimal places']]],
     stockgroup: ['Stock Groups', (m) => [['name', 'Name'], ['under', 'Under', 'select', parents('stockgroup', m), 'stockgroup']]],
     godown: ['Godowns / Locations', (m) => [['name', 'Name'], ['under', 'Under', 'select', parents('godown', m), 'godown'], ['address', 'Address']]],
@@ -96,7 +97,9 @@ export function masterViews(ui) {
     vchclass: ['Voucher Classes (bill ke tay charges)', () => [['name', 'Class naam'], ['kind', 'Bill', 'select', Object.entries(INVOICE_KINDS).map(([k, v]) => [k, v.label])],
       ...[1, 2, 3].flatMap((n) => [[`l${n}`, `Charge ledger ${n}`, 'select', ledgers()], [`p${n}`, `% of items ${n}`, 'number'], [`a${n}`, `ya fixed ₹ ${n}`, 'money'], [`t${n}`, `Charge ${n} par GST lagega`, 'check']])]],
     tdsnature: ['TDS Nature of Payment', () => [['name', 'Naam'], ['section', 'Section'], ['rate', 'Rate %', 'number'], ['single', 'Ek bill ki limit', 'money'], ['yearly', 'Saal ki limit', 'money']]],
+    tcsnature: ['TCS Nature of Goods', () => [['name', 'Naam'], ['section', 'Section'], ['rate', 'Rate %', 'number'], ['single', 'Ek bill ki limit', 'money'], ['yearly', 'Saal ki limit', 'money']]],
     challan: ['TDS / GST Challan', () => [['no', 'Challan no.'], ['type', 'Type', 'select', [['TDS', 'TDS'], ['TCS', 'TCS'], ['GST', 'GST']]], ['date', 'Tarikh', 'date'], ['bsr', 'BSR code / CIN'], ['section', 'Section'], ['amount', 'Amount', 'money']]],
+    production: ['Production Types', () => [['name', 'Name'], ['unit', 'Unit']]],
     leavetype: ['Leave Types', () => [['name', 'Naam'], ['paid', 'Paid leave (salary nahi kategi)', 'check']]],
   });
 
@@ -498,7 +501,14 @@ export function masterViews(ui) {
 
   function viewDoc(mode, value) {
     const types = Object.keys(DOC_TYPES);
-    if (mode === 'edit') {
+    if (mode === 'fulfil') {
+      const order = state.vouchers.find(v => v.id === value && ['Sales Order', 'Purchase Order'].includes(v.type));
+      const rows = order && pendingOrders(state.vouchers, order.type).filter(o => o.v === order && o.pending);
+      if (!rows?.length) return [h('p', {}, 'No pending quantity.')];
+      if (doc?.source !== value) doc = { ...docFrom(order), id: null, source: value, date: today(), ref: rows[0].ref,
+        type: order.type === 'Sales Order' ? 'Delivery Note' : 'Receipt Note',
+        lines: rows.map(o => ({ ...o.line, qty: String(o.pending), rate: money(o.line.rate) })) };
+    } else if (mode === 'edit') {
       const v = state.allVouchers.find((x) => x.id === value);
       if (!v?.doc) return [h('p', {}, 'Voucher nahi mila.')];
       if (doc?.id !== v.id) doc = docFrom(v);
@@ -590,10 +600,13 @@ export function masterViews(ui) {
     const days = new Date(Number(pay.month.slice(0, 4)), Number(pay.month.slice(5)), 0).getDate();
     // Attendance is kept by employee name, so it survives backup and restore.
     const attendance = of('attendance').find((m) => m.name === pay.month);
+    const production = of('production');
     const leaveTypes = of('leavetype');
+    pay.production ??= {};
     const overtime = of('payhead').some((p) => p.data.calc === 'overtime');
     const rows = staff.map((e) => {
       pay.leaves[e.id] ??= { ...attendance?.data.leaves?.[e.name] };
+      pay.production[e.id] ??= { ...attendance?.data.production?.[e.name] };
       pay.ot[e.id] ??= attendance?.data.ot?.[e.name] ?? 0;
       pay.days[e.id] ??= attendance?.data.days?.[e.name] ?? days;
       const slip = payslip(e.data, pay.days[e.id], days, of('payhead').filter((p) => !p.data.employee || p.data.employee === e.name).map((p) => ({ name: p.name, ...p.data })), pay.ot[e.id]);
@@ -633,12 +646,12 @@ export function masterViews(ui) {
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!pay.tds, onchange: (e) => { pay.tds = e.target.checked; render(); } }), 'Salary TDS kaatein (andaza, new regime)'),
         h('a', { class: 'btn', href: '#masters/employee' }, 'Employees'), h('a', { class: 'btn', href: '#masters/payhead' }, 'Pay Heads'), h('a', { class: 'btn', href: '#masters/leavetype' }, 'Leave Types'),
         h('button', { class: 'btn write', onclick: () => run(null, async () => {
-          await save('attendance', attendance, pay.month, Object.fromEntries(['days', 'leaves', 'ot'].map((k) => [k, Object.fromEntries(staff.map((e) => [e.name, pay[k][e.id]]))])));
+          await save('attendance', attendance, pay.month, Object.fromEntries(['days', 'leaves', 'ot', 'production'].map((k) => [k, Object.fromEntries(staff.map((e) => [e.name, pay[k][e.id]]))])));
           await loadBooks();
           toast('Attendance save ho gayi.');
           render();
         }) }, 'Attendance save'), h('a', { class: 'btn', href: '#more/payslips' }, 'Pay Slips')),
-      table([col('Employee'), ...leaveTypes.map((l) => num(l.name)), ...(overtime ? [num('OT ghante')] : []), num('Din'), num('Gross'), num('PF'), num('ESI'), num('PT'), num('Deduct'), num('TDS'), num('Net'), num('Employer PF+ESI')], staff.map((e, i) => {
+      table([col('Employee'), ...production.map(t => num(`${t.name} (${t.data.unit || 'qty'})`)), ...leaveTypes.map((l) => num(l.name)), ...(overtime ? [num('OT ghante')] : []), num('Din'), num('Gross'), num('PF'), num('ESI'), num('PT'), num('Deduct'), num('TDS'), num('Net'), num('Employer PF+ESI')], staff.map((e, i) => {
         const r = rows[i];
         const box = (value, set) => h('input', { class: 'tiny', inputmode: 'decimal', value: value || 0, onchange: (ev) => { set(Math.max(0, Number(ev.target.value) || 0)); render(); } });
         const leave = (l) => box(pay.leaves[e.id][l.name], (n) => {
@@ -646,9 +659,9 @@ export function masterViews(ui) {
           // Unpaid leave cuts the paid days; paid leave is only recorded.
           pay.days[e.id] = Math.max(0, days - leaveTypes.filter((t) => !t.data.paid).reduce((t, x) => t + (pay.leaves[e.id][x.name] || 0), 0));
         });
-        return [e.name, ...leaveTypes.map(leave), ...(overtime ? [box(pay.ot[e.id], (n) => (pay.ot[e.id] = n))] : []), h('input', { class: 'tiny', inputmode: 'decimal', value: pay.days[e.id] ?? days, onchange: (ev) => { pay.days[e.id] = Math.min(days, Math.max(0, Number(ev.target.value) || 0)); render(); } }),
+        return [e.name, ...production.map(t => box(pay.production[e.id][t.name], n => { pay.production[e.id][t.name] = n; })), ...leaveTypes.map(leave), ...(overtime ? [box(pay.ot[e.id], (n) => (pay.ot[e.id] = n))] : []), h('input', { class: 'tiny', inputmode: 'decimal', value: pay.days[e.id] ?? days, onchange: (ev) => { pay.days[e.id] = Math.min(days, Math.max(0, Number(ev.target.value) || 0)); render(); } }),
           rupees(r.gross), rupees(r.pf), rupees(r.esi), rupees(r.pt), rupees(r.ded), rupees(r.tds), rupees(r.net), rupees(r.employerPf + r.employerEsi)];
-      }), { foot: [['Total', ...leaveTypes.map(() => ''), ...(overtime ? [''] : []), '', ...['gross', 'pf', 'esi', 'pt', 'ded', 'tds', 'net'].map((k) => rupees(sum(k))), rupees(sum('employerPf') + sum('employerEsi'))]] }),
+      }), { foot: [['Total', ...production.map(() => ''), ...leaveTypes.map(() => ''), ...(overtime ? [''] : []), '', ...['gross', 'pf', 'esi', 'pt', 'ded', 'tds', 'net'].map((k) => rupees(sum(k))), rupees(sum('employerPf') + sum('employerEsi'))]] }),
       button,
     ];
   }

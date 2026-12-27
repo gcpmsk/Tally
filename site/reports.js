@@ -133,9 +133,12 @@ export function moreReports(ui, masters) {
   }
 
   const budgets = () => grid('budget', ['Budget', 'Ledger', 'Budget amount', 'Actual', 'Farak', '%'], of('budget').map((m) => {
-    const b = balances(state.ledgers, state.vouchers, { from: m.data.from, to: m.data.to }).get(m.data.ledgerId);
-    const actual = b ? Math.abs(b.debit - b.credit) : 0;
-    return [m.name, ledger(m.data.ledgerId)?.name, { p: m.data.amount }, { p: actual }, { p: m.data.amount - actual }, m.data.amount ? `${Math.round((actual * 100) / m.data.amount)}%` : ''];
+    const { ledgerId, from, to } = m.data;
+    const book = balances(state.ledgers, state.vouchers, { from, to });
+    const group = ledgerId?.startsWith('group:') && ledgerId.slice(6);
+    const members = state.ledgers.filter(l => group ? l.group === group || extra('ledgerx', l.id).subGroup === group : l.id === ledgerId);
+    const actual = Math.abs(members.reduce((sum, l) => sum + book.get(l.id).debit - book.get(l.id).credit, 0));
+    return [m.name, group || ledger(ledgerId)?.name, { p: m.data.amount }, { p: actual }, { p: m.data.amount - actual }, m.data.amount ? `${Math.round((actual * 100) / m.data.amount)}%` : ''];
   }));
 
   /** Bill-by-bill: invoices and "Bill ref" on vouchers, settled by the same ref. */
@@ -254,8 +257,16 @@ export function moreReports(ui, masters) {
 
   const orders = (type) => pendingOrders(state.vouchers, type);
 
-  const orderBook = (type) => grid('orders', ['Tarikh', 'Order', 'Order no.', 'Item', 'Order qty', 'Poora hua', 'Pending'],
-    orders(type).map((o) => [showDate(o.v.date), h('a', { href: `#doc/edit/${o.v.id}` }, `#${numberOf(o.v)}`), o.ref, itemName(o.itemId), o.ordered, o.used, o.pending]));
+  const orderBook = (type) => grid('orders', ['Tarikh', 'Order', 'Order no.', 'Item', 'Order qty', 'Poora hua', 'Pending', 'Action'],
+    orders(type).filter(o => o.pending).map((o) => [showDate(o.v.date), h('a', { href: `#doc/edit/${o.v.id}` }, `#${numberOf(o.v)}`), o.ref, itemName(o.itemId), o.ordered, o.used, o.pending, h('a', { href: `#doc/fulfil/${o.v.id}` }, type === 'Sales Order' ? 'Delivery Note' : 'Receipt Note')]));
+
+  function pendingNotes() {
+    const billed = new Set(state.vouchers.map(v => v.invoice?.tracking));
+    return grid('pending-notes', ['Date', 'Challan', 'Party', 'Order', 'Action'], state.vouchers
+      .filter(v => ['Delivery Note', 'Receipt Note'].includes(v.type) && !billed.has(v.id))
+      .map(v => [showDate(v.date), link(v), ledger(v.doc.partyId)?.name, v.doc.ref,
+        h('a', { href: `#invoice/note/${v.id}` }, v.type === 'Delivery Note' ? 'Sales invoice' : 'Purchase invoice')]));
+  }
 
   /* ── statutory & payroll ── */
 
@@ -273,8 +284,8 @@ export function moreReports(ui, masters) {
     payrolls(p).flatMap((v) => v.meta.payroll.rows.map((r) => [v.meta.payroll.month, r.name, ...['basic', 'hra', 'other', 'gross', 'pf', 'esi', 'pt', 'tds', 'net', 'employerPf', 'employerEsi'].map((k) => ({ p: r[k] })), { p: r.extra ?? 0 }, { p: r.ded ?? 0 }])));
 
   /* ── TDS return working (26Q from vouchers, 24Q from payroll) ── */
-  const tds26q = (p) => grid('tds-26q', ['Tarikh', 'Deductee', 'PAN', 'Section', 'Amount paid', 'Rate %', 'TDS'],
-    state.vouchers.filter((v) => v.meta?.tds?.amount && inRange(v, p)).sort((a, b) => a.date.localeCompare(b.date)).map((v) => {
+  const tds26q = (p, kind = 'TDS') => grid(kind === 'TDS' ? 'tds-26q' : 'tcs-27eq', ['Tarikh', 'Deductee', 'PAN', 'Section', 'Base', 'Rate %', kind],
+    state.vouchers.filter((v) => v.meta?.tds?.amount && (v.meta.tds.kind || 'TDS') === kind && inRange(v, p)).sort((a, b) => a.date.localeCompare(b.date)).map((v) => {
       const t = v.meta.tds;
       return [showDate(v.date), ledger(t.partyId)?.name ?? '', extra('ledgerx', t.partyId).pan ?? 'PAN nahi', t.section, { p: t.base }, t.rate, { p: t.amount }];
     }));
@@ -352,10 +363,12 @@ export function moreReports(ui, masters) {
       ['expiry', 'Expiry List', (p) => grid('expiry', ['Expiry', 'Item', 'Batch', 'Status'], lots(p).filter((m) => m.expiry && m.qty > 0).sort((a, b) => a.expiry.localeCompare(b.expiry)).map((m) => [showDate(m.expiry), itemName(m.itemId), m.batch, m.expiry < today() ? 'Expired' : `${days(today(), m.expiry)} din baaki`]))],
       ['stockgroups', 'Stock Group Summary', stockGroups], ['movement', 'Movement Analysis', movement], ['ageing', 'Stock Ageing', ageing],
       ['reorder', 'Reorder Status', reorder],
-      ['so', 'Sales Order Outstanding', () => orderBook('Sales Order')], ['po', 'Purchase Order Outstanding', () => orderBook('Purchase Order')],
+      ['notes', 'Pending Challans', pendingNotes], ['so', 'Sales Order Outstanding', () => orderBook('Sales Order')], ['po', 'Purchase Order Outstanding', () => orderBook('Purchase Order')],
       ['stockvouchers', 'Inventory Vouchers Register', (p) => grid('stock-vouchers', ['Tarikh', 'Voucher', 'Ref', 'Items'], state.vouchers.filter((v) => Object.hasOwn(DOC_TYPES, v.type) && inRange(v, p)).map((v) => [showDate(v.date), h('a', { href: `#doc/edit/${v.id}` }, `${v.type} #${numberOf(v)}`), v.doc.ref, v.doc.lines.map((l) => `${l.name} × ${l.qty}`).join(', ')]))],
     ]],
-    ['Statutory & Payroll', [['tds', 'TDS / TCS Report', tds], ['paysheet', 'Pay Sheet / PF / ESI', paySheet], ['payslips', 'Pay Slips', paySlips], ['tds26q', 'TDS 26Q working', tds26q], ['tds24q', 'TDS 24Q working', tds24q]]],
+    ['Statutory & Payroll', [['tds', 'TDS / TCS Report', tds], ['attendance', 'Attendance Sheet', () => grid('attendance', ['Month', 'Employee', 'Paid days', 'OT hours', 'Leave / production'],
+        of('attendance').flatMap(m => Object.entries(m.data.days).map(([name, days]) => [m.name, name, days, m.data.ot?.[name] || 0,
+          [...Object.entries(m.data.leaves?.[name] || {}), ...Object.entries(m.data.production?.[name] || {})].map(([k,v]) => `${k}: ${v}`).join(', ')])))], ['paysheet', 'Pay Sheet / PF / ESI', paySheet], ['payslips', 'Pay Slips', paySlips], ['tcs27eq', 'TCS 27EQ working', p => tds26q(p, 'TCS')], ['tds26q', 'TDS 26Q working', tds26q], ['tds24q', 'TDS 24Q working', tds24q]]],
     ...addedReports({ ...ui, grid, inRange }),
     ...advancedReports({ ...ui, grid, inRange }, masters),
     ['Exception Reports', [['negative', 'Negative Stock / Cash / Credit', negative], ['optional', 'Optional Vouchers', () => parked('optional')], ['postdated', 'Post-dated Vouchers', () => parked('postDated')]]],

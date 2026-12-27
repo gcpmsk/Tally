@@ -61,4 +61,29 @@ test('numbering, extra charges, two payments and per-user limits', async () => {
   assert.equal((await staff('POST', 'invoices', bill({ kind: 'purchase' }))).status, 201);
   assert.deepEqual((await staff('GET', 'me')).data.user.rights, { types: ['Sales'], views: ['reports/pl'] });
   assert.equal((await staff('POST', 'masters', { kind: 'numbering', name: 'Payment', data: {} })).status, 403);
+
+  // Phase 5: full-note invoicing, collection, edit history and read-only auditor.
+  const nature = { kind: 'tcsnature', name: 'Goods', data: { section: 'Test', rate: 1, single: 50000 } };
+  assert.equal((await owner('POST', 'masters', nature)).status, 201);
+  const buyer = await owner('POST', 'ledgers', { name: 'Buyer', group: 'Sundry Debtors', opening: 0, details: { tcsNature: 'Goods' } });
+  const sale = bill({ partyId: buyer.data.id });
+  const note = await owner('POST', 'docs', { ...sale, type: 'Delivery Note', ref: 'SO1' });
+  assert.equal(note.status, 201, JSON.stringify(note.data));
+  sale.tracking = note.data.id;
+  const issued = await owner('POST', 'invoices', sale);
+  assert.equal(issued.status, 201, JSON.stringify(issued.data));
+  data = await books();
+  assert.equal(find(issued).meta.tds.amount, 1000);
+  assert.equal(amount(issued, buyer.data.id), 119000);
+  assert.equal((await owner('POST', 'invoices', sale)).status, 409);
+  assert.equal((await owner('DELETE', `vouchers/${sale.tracking}`)).status, 409);
+  const auditor = client();
+  const login = { email: `audit-${stamp}@example.com`, password };
+  assert.equal((await owner('POST', 'members', { ...login, role: 'auditor' })).status, 201);
+  await auditor('POST', 'login', login);
+  assert.equal((await auditor('POST', 'invoices', bill())).status, 403);
+  const audit = await auditor('GET', 'audit');
+  const edit = JSON.parse(audit.data.rows.find(r => r.action === 'PUT invoices').detail);
+  assert.equal(edit.after.narration, 'x');
+  assert.equal(edit.before.invoice.party.id, party);
 });

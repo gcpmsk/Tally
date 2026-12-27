@@ -87,20 +87,35 @@ export function toolViews(ui) {
     const banks = state.ledgers.filter((l) => ['Bank Accounts', 'Bank OD A/c'].includes(l.group));
     if (!banks.length) return h('p', {}, 'Pehle "Bank Accounts" group me ledger banayein.');
     if (!banks.some((b) => b.id === bank)) bank = banks[0].id;
-    const rows = state.vouchers.flatMap((v) => v.entries.filter((e) => e.ledgerId === bank).map((e) => ({ v, amount: e.amount })));
+    const rows = state.vouchers.flatMap(v => v.entries.flatMap((e, i) => {
+      if (e.ledgerId !== bank) return [];
+      const key = `${bank}:${i}`;
+      return [{ v, key, amount: e.amount, date: v.meta?.bankDates?.[key] ?? v.meta?.bankDate ?? '' }];
+    }));
     const book = balances(state.ledgers, state.vouchers).get(bank).closing;
-    const uncleared = rows.filter((r) => !r.v.meta?.bankDate).reduce((t, r) => t + r.amount, 0);
-    const mark = async (v, bankDate) => { await api('PUT', `meta/${v.id}`, { bankDate }); };
+    const uncleared = rows.filter(r => !r.date).reduce((t, r) => t + r.amount, 0);
+    const mark = async ({ v, key }, date) => {
+      const bankDates = { ...v.meta?.bankDates, [key]: date };
+      await api('PUT', `meta/${v.id}`, { bankDates });
+      v.meta = { ...v.meta, bankDates };
+    };
     /** CSV: date (yyyy-mm-dd or dd-mm-yyyy), amount (+ deposit, - withdrawal). */
     const match = async (file) => {
-      const open = rows.filter((r) => !r.v.meta?.bankDate);
+      const open = rows.filter(r => !r.date);
       let count = 0;
-      for (const [d, a] of parseCsv(await readText(file))) {
-        const date = /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : d.split(/[-/]/).reverse().join('-');
-        const value = toPaise(String(a).replace('-', ''));
-        const at = open.findIndex((r) => Math.abs(r.amount) === value && (r.amount < 0) === String(a).startsWith('-') && r.v.date <= date);
-        if (at < 0 || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-        await mark(open.splice(at, 1)[0].v, date);
+      const excel = /\.xlsx$/i.test(file.name);
+      if (excel) await import('./xlsx-reader.js');
+      const lines = excel ? await window.readXlsxFile(file) : parseCsv(await readText(file));
+      for (const [raw, amount, ref] of lines) {
+        const d = raw instanceof Date ? raw.toISOString().slice(0, 10) : String(raw).trim();
+        const date = /^\d{4}-/.test(d) ? d : d.split(/[-/]/).reverse().join('-');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || !new Date(date).toISOString().startsWith(date)) continue;
+        const a = String(amount).trim().replaceAll(',', '');
+        const value = toPaise(a.replace(/^-/, '')) * (a.startsWith('-') ? -1 : 1);
+        const matches = open.filter(r => r.amount === value && r.v.date <= date && (!ref || String(ref) === r.v.meta?.chequeNo));
+        if (matches.length !== 1) continue;
+        await mark(matches[0], date);
+        open.splice(open.indexOf(matches[0]), 1);
         count += 1;
       }
       await loadBooks();
@@ -109,27 +124,43 @@ export function toolViews(ui) {
     };
     return [
       h('label', { class: 'field' }, h('span', {}, 'Bank'), h('select', { value: bank, onchange: (e) => { bank = e.target.value; render(); } }, banks.map((b) => h('option', { value: b.id }, b.name)))),
-      fileInput('Bank statement CSV se auto-match (date, amount; nikasi me minus)', '.csv', match),
-      table([col('Tarikh'), col('Voucher'), col('Cheque / UTR'), num('Deposit'), num('Withdrawal'), col('Bank date')], rows.map(({ v, amount }) => [
+      fileInput('Bank statement CSV / Excel (date, signed amount, optional UTR; unique matches only)', '.csv,.xlsx', match),
+      table([col('Tarikh'), col('Voucher'), col('Cheque / UTR'), num('Deposit'), num('Withdrawal'), col('Bank date')], rows.map(({ v, amount, key, date }) => [
         showDate(v.date), h('a', { href: `#voucher/${v.id}` }, `${v.type} #${numberOf(v)}`), v.meta?.chequeNo ?? '', amount > 0 ? rupees(amount) : '', amount < 0 ? rupees(-amount) : '',
-        h('input', { type: 'date', value: v.meta?.bankDate ?? '', onchange: (e) => run(e.target, async () => { await mark(v, e.target.value); await loadBooks(); render(); }) })])),
+        h('input', { type: 'date', value: date, onchange: (e) => run(e.target, async () => { await mark({ v, key }, e.target.value); await loadBooks(); render(); }) })])),
       h('p', { class: 'result' }, `Books balance: ${formatDrCr(book)} · Bank me abhi nahi dikha: ${formatDrCr(uncleared)} · Bank balance: ${formatDrCr(book - uncleared)}`),
     ];
   }
 
   /* ── cheque printing ── */
   function cheques() {
-    const list = state.vouchers.filter((v) => v.type === 'Payment' && v.entries.some((e) => e.amount < 0 && ['Bank Accounts', 'Bank OD A/c'].includes(ledger(e.ledgerId)?.group)));
-    const print = (v) => {
-      const amount = v.entries.filter((e) => e.amount > 0).reduce((t, e) => t + e.amount, 0);
+    const list = state.allVouchers.filter(v => v.type === 'Payment' && !v.meta?.cancelled && !v.meta?.optional &&
+      v.entries.some(e => e.amount < 0 && ['Bank Accounts', 'Bank OD A/c'].includes(ledger(e.ledgerId)?.group)));
+    const amount = v => -v.entries.filter(e => e.amount < 0 && ['Bank Accounts', 'Bank OD A/c'].includes(ledger(e.ledgerId)?.group)).reduce((t,e) => t + e.amount, 0);
+    const future = list.filter(v => v.date > today() && v.meta?.chequeNo);
+    const key = `cheque:${state.companyId}`;
+    const layout = JSON.parse(localStorage.getItem(key) || '{}');
+    const fields = { Date: [135, 5], Payee: [18, 17], Words: [22, 28], Figures: [135, 37], Crossing: [5, 3] };
+    const save = () => localStorage.setItem(key, JSON.stringify(layout));
+    const print = v => {
+      const payee = ledger(v.entries.find(e => e.amount > 0)?.ledgerId)?.name;
+      const values = { Date: ddmmyyyy(v.date), Payee: payee, Words: amountInWords(amount(v)), Figures: rupees(amount(v)), Crossing: layout.bearer ? '' : '// A/c Payee //' };
       const box = h('dialog', { class: 'cheque', onclose: () => box.remove() },
-        h('p', { class: 'row end' }, ddmmyyyy(v.date)), h('p', {}, `Pay: ${ledger(v.entries.find((e) => e.amount > 0).ledgerId)?.name}`),
-        h('p', {}, amountInWords(amount)), h('p', { class: 'row end' }, `**${rupees(amount)}/-`),
+        h('div', { style: 'position:relative;width:180mm;height:80mm' }, Object.entries(values).map(([name, value]) => {
+          const [x,y] = layout[name] || fields[name];
+          return h('span', { style: `position:absolute;left:${Number(x)}mm;top:${Number(y)}mm;max-width:105mm` }, value);
+        })),
         h('div', { class: 'row no-print' }, h('button', { class: 'btn primary', onclick: () => window.print() }, 'Print'), h('button', { class: 'btn', onclick: () => box.close() }, 'Close')));
       document.body.append(box);
       box.showModal();
     };
-    return table([col('Tarikh'), col('Payment'), col('Cheque no.'), num('')], list.map((v) => [showDate(v.date), `#${numberOf(v)}`, v.meta?.chequeNo ?? '', h('button', { class: 'btn small', onclick: () => print(v) }, 'Cheque print')]));
+    return [h('details', {}, h('summary', {}, 'Cheque layout (X / Y mm)'),
+      h('label', {}, h('input', { type: 'checkbox', checked: !layout.bearer, onchange: e => { layout.bearer = !e.target.checked; save(); } }), 'A/c Payee'),
+      ...Object.entries(fields).map(([name, defaults]) => h('div', { class: 'row' }, name, defaults.map((n,i) => h('input', {
+        type: 'number', class: 'tiny', value: layout[name]?.[i] ?? n, onchange: e => { (layout[name] ??= [...defaults])[i] = Number(e.target.value); save(); }
+      }))))),
+      h('p', {}, `Post-dated cheques: ${future.length} · ${rupees(future.reduce((s,v) => s + amount(v), 0))}`),
+      table([col('Date'), col('Payment'), col('Cheque no.'), num('Amount'), col('Print')], list.map(v => [showDate(v.date), `#${numberOf(v)}`, v.meta?.chequeNo || '', rupees(amount(v)), h('button', { class: 'btn small', onclick: () => print(v) }, future.includes(v) ? 'Post-dated' : 'Cheque print')]))];
   }
 
   /* ── e-invoice / e-way bill / GSTR-1 ── */
@@ -138,7 +169,19 @@ export function toolViews(ui) {
 
   const untaxed = (i) => (i.extras ?? []).reduce((t, x) => t + (x.taxed ? 0 : x.amount), 0);
 
+  function validate(v, road = false) {
+    const { party, lines } = v.invoice;
+    if (lines.some(l => !/^(?:\d{4}|\d{6}|\d{8})$/.test(l.hsn))) throw new Error('HSN must have 4, 6 or 8 digits.');
+    if (!pin(state.profile.address) || !pin(party.address)) throw new Error('Seller and buyer PIN required.');
+    if (![state.profile.gstin, party.gstin].every(g => /^\d{2}[A-Z0-9]{13}$/.test(g))) throw new Error('Valid B2B GSTIN required.');
+    if (!road) return;
+    const { transporter, vehicle, distance } = v.meta || {};
+    if (v.invoice.kind !== 'sales' || !/^[A-Z0-9]{15}$/.test(transporter || '') || !/^[A-Z0-9]{6,12}$/.test(vehicle || '') || !Number.isInteger(+distance) || +distance < 1 || +distance > 4000)
+      throw new Error('Sales only: check transporter ID, vehicle and distance (1–4000 km).');
+  }
+
   function eInvoice(v) {
+    validate(v);
     const i = v.invoice;
     if (!state.profile.gstin || !i.party.gstin) throw new Error('Company aur party dono ka GSTIN chahiye (e-invoice B2B ke liye).');
     return [{
@@ -152,24 +195,27 @@ export function toolViews(ui) {
   }
 
   function eWay(v) {
+    validate(v, true);
     const i = v.invoice;
     return { version: '1.0.0621', billLists: [{
       userGstin: state.profile.gstin, supplyType: 'O', subSupplyType: 1, docType: 'INV', docNo: numberOf(v), docDate: ddmmyyyy(v.date),
       fromGstin: state.profile.gstin, fromTrdName: state.company, fromPincode: pin(state.profile.address), fromStateCode: Number(stcd(state.profile.gstin)),
       toGstin: i.party.gstin || 'URP', toTrdName: i.party.name, toPincode: pin(i.party.address), toStateCode: Number(stcd(i.party.gstin || state.profile.gstin)),
       totalValue: r2(i.taxable), cgstValue: r2(i.cgst), sgstValue: r2(i.sgst), igstValue: r2(i.igst), cessValue: r2(i.cess || 0), otherValue: r2(untaxed(i) + i.roundOff), totInvValue: r2(i.total),
-      transMode: 1, transDistance: Number(v.meta?.distance || 0), vehicleNo: v.meta?.vehicle || '',
+      fromAddr1: state.profile.address, fromPlace: state.profile.address.split(',').at(-1).trim(), actFromStateCode: Number(stcd(state.profile.gstin)),
+      toAddr1: i.party.address, toPlace: i.party.address.split(',').at(-1).trim(), actToStateCode: Number(stcd(i.party.gstin)),
+      transactionType: 1, vehicleType: 'R', transporterId: v.meta.transporter, transMode: 1, transDistance: Number(v.meta?.distance || 0), vehicleNo: v.meta?.vehicle || '',
       itemList: i.lines.map((l, n) => ({ itemNo: n + 1, productName: l.name, hsnCode: Number(l.hsn), quantity: l.qty, qtyUnit: l.unit.toUpperCase().slice(0, 3), taxableAmount: r2(l.taxable), cessRate: l.cessRate || 0, sgstRate: i.interstate ? 0 : l.gst / 2, cgstRate: i.interstate ? 0 : l.gst / 2, igstRate: i.interstate ? l.gst : 0 })),
     }] };
   }
 
-  const edit = (v, key, label) => h('input', { class: 'tiny', placeholder: label, value: v.meta?.[key] ?? '', onchange: (e) => run(e.target, async () => { await api('PUT', `meta/${v.id}`, { [key]: e.target.value }); await loadBooks(); toast('Save ho gaya.'); }) });
+  const edit = (v, key, label) => h('input', { class: 'tiny', placeholder: label, value: v.meta?.[key] ?? '', onchange: (e) => run(e.target, async () => { await api('PUT', `meta/${v.id}`, { [key]: e.target.value }); await loadBooks(); render(); toast('Save ho gaya.'); }) });
 
   const gstPortal = (make, name, keys) => [
     h('p', { class: 'muted small' }, 'JSON file banti hai; use sarkari portal par upload karein, phir mila hua number yahan likhein. Portal se seedha connection nahi hai.'),
     table([col('Invoice'), col('Party'), num('Total'), ...keys.map(([, l]) => col(l)), num('')], gstDocs().map((v) => [
       h('a', { href: `#voucher/${v.id}` }, `${v.type} #${numberOf(v)}`), v.invoice.party.name, rupees(v.invoice.total), ...keys.map(([k, l]) => edit(v, k, l)),
-      h('button', { class: 'btn small', onclick: () => run(null, async () => json(`${name}-${numberOf(v).replace(/[^\w-]/g, '_')}.json`, make(v))) }, 'JSON')])),
+      h('button', { class: 'btn small', onclick: () => run(null, async () => json(`${name}-${numberOf(v).replace(/[^\w-]/g, '_')}.json`, make(state.vouchers.find(row => row.id === v.id)))) }, 'JSON')])),
   ];
 
   function gstr1() {
@@ -280,7 +326,7 @@ export function toolViews(ui) {
       api('GET', 'audit').then((d) => { log = d.rows; render(); }, (e) => toast(e.message, 'bad'));
       return h('p', {}, 'Load ho raha hai…');
     }
-    return table([col('Samay'), col('User'), col('Kaam'), col('Details (badalne se pehle / bheja gaya)')], log.map((r) => [new Date(r.at * 1000).toLocaleString('en-IN'), r.email, r.action, h('details', {}, h('summary', {}, 'Dekhein'), h('code', {}, r.detail))]));
+    return table([col('Samay'), col('User'), col('Kaam'), col('Details (before / after)')], log.map((r) => [new Date(r.at * 1000).toLocaleString('en-IN'), r.email, r.action, h('details', {}, h('summary', {}, 'Dekhein'), h('code', {}, r.detail))]));
   }
 
   function calculator() {
@@ -289,9 +335,9 @@ export function toolViews(ui) {
   }
 
   const LIST = [
-    ['company', 'Company Select / Create', companies], ['banking', 'Bank Reconciliation', banking], ['cheques', 'Cheque Printing', cheques],
+    ['company', 'Company Select / Create', companies], ['banking', 'Bank Reconciliation', banking], ['cheques', 'Cheque Register / Printing', cheques],
     ['einvoice', 'e-Invoice', () => gstPortal(eInvoice, 'einvoice', [['irn', 'IRN'], ['ackNo', 'Ack no.'], ['signedQr', 'Signed QR text']])],
-    ['eway', 'e-Way Bill', () => gstPortal(eWay, 'ewaybill', [['vehicle', 'Vehicle no.'], ['distance', 'Distance km'], ['ewayNo', 'e-Way bill no.']])],
+    ['eway', 'e-Way Bill', () => gstPortal(eWay, 'ewaybill', [['transporter', 'Transporter ID'], ['vehicle', 'Vehicle no.'], ['distance', 'Distance km'], ['ewayNo', 'e-Way bill no.']])],
     ['gstr1', 'GSTR-1 File', gstr1], ['bulk', 'Import Tally PDF (Debtors / Creditors / Trial Balance)', () => bulkView(ui, parseCsv, readText)], ['data', 'Import / Export / Backup', data], ['audit', 'Edit Log (Audit Trail)', audit], ['split', 'Split Company', split], ['calculator', 'Calculator', calculator],
   ];
 

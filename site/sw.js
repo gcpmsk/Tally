@@ -1,5 +1,5 @@
 /** Opens the app without internet and shows the last loaded books (read only). Saving needs a connection. */
-const SHELL = 'bk-shell-2';
+const SHELL = 'bk-shell-3';
 const DATA = 'bk-data';
 
 self.addEventListener('install', event => event.waitUntil((async () => {

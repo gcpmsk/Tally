@@ -148,7 +148,7 @@ export function classicShell(app) {
   const TOP = [
     ['K', 'Company', () => rows([
       ['Create', () => companyDialog(false), '', true], ['Alter', () => companyDialog(true), '', true], ['Select', '#company', 'F3'],
-      ['Users & Passwords (Security)', '#settings/users', '', true], ['Features', '#settings/features', 'F11', true], ['Configuration', '#settings/config', 'F12'], ['Edit Log', '#tools/audit', '', true]])],
+      ['Users & Passwords (Security)', '#settings/users', '', true], ['Features', '#settings/features', 'F11', true], ['Configuration', '#settings/config', 'F12'], ['Edit Log', '#tools/audit', '', !state.user.auditor]])],
     ['Y', 'Data', () => rows([['Backup', '#tools/data'], ['Restore', '#tools/data', '', true], ['Password-locked Backup', '#extra/vault'], ['Split (new financial year)', '#tools/split', '', true]])],
     ['Z', 'Exchange', () => rows([['e-Invoice', '#tools/einvoice'], ['e-Way Bill', '#tools/eway'], ['GSTR-1 File', '#tools/gstr1'], ['GSTR-2A / 2B Reconciliation', '#extra/gstr2b'], ['Bank Statement Match', '#tools/banking']])],
     ['G', 'Go To', goTo],

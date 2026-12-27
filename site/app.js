@@ -30,7 +30,7 @@ import {
 } from './books.js';
 import { dialogKit } from './dialogs.js';
 import { masterHub } from './hub.js';
-import { billBase, tdsDue } from './more-logic.js';
+
 import { businessViews } from './business.js';
 import { classicShell } from './classic.js';
 import { masterViews } from './masters.js';
@@ -337,26 +337,7 @@ const blockedTypes = () => state.user?.rights?.types ?? [];
 
 /* ── voucher entry ───────────────────────────────────────── */
 
-/** On a bill from a party with a TDS nature, offers to cut the TDS that is due. */
-async function offerTds(draft, used) {
-  if (!['Journal', 'Purchase'].includes(draft.type) || draft.id || draft.meta.tds) return;
-  const party = used.find((l) => l.side === 'Cr' && masters.extra('ledgerx', l.ledgerId).tdsNature);
-  const nature = party && masters.of('tdsnature').find((m) => m.name === masters.extra('ledgerx', party.ledgerId).tdsNature);
-  if (!nature) return;
-  const taxes = new Set(state.ledgers.filter((l) => l.group === 'Duties & Taxes').map((l) => l.id));
-  const year = Number(draft.date.slice(0, 4)) - (draft.date.slice(5, 7) < '04' ? 1 : 0);
-  const earlier = state.vouchers.filter((v) => (v.type === 'Journal' || v.type === 'Purchase') && v.date >= `${year}-04-01` && v.date <= draft.date && v.entries.some((e) => e.ledgerId === party.ledgerId && e.amount < 0))
-    .map((v) => ({ amount: billBase(v.entries, party.ledgerId, taxes, v.meta?.tds?.amount), taxed: v.meta?.tds?.amount > 0 }));
-  const bill = billBase(used.map((l) => ({ ledgerId: l.ledgerId, amount: signed(l) })), party.ledgerId, taxes);
-  const { base, tax } = tdsDue(nature.data, bill, earlier);
-  if (!(tax > 0) || tax >= toPaise(party.amount) || !confirm(`${ledgerName(party.ledgerId)}: ${nature.name} par TDS ${rupees(tax)} (${rupees(base)} ka ${nature.data.rate}%) kaatein?`)) return;
-  const ledgerId = await masters.ledgerId('TDS Payable', 'Duties & Taxes');
-  party.amount = ((toPaise(party.amount) - tax) / 100).toFixed(2);
-  const line = { side: 'Cr', ledgerId, amount: (tax / 100).toFixed(2) };
-  draft.lines.push(line);
-  used.push(line);
-  draft.meta.tds = { section: nature.data.section || nature.name, partyId: party.ledgerId, base, rate: nature.data.rate, amount: tax };
-}
+
 
 const HINTS = {
   Payment: 'Dr = kharcha ya jisko paisa diya · Cr = Cash / Bank',
@@ -726,7 +707,6 @@ function viewVoucher(id) {
             // Never post unless total Dr equals total Cr; the server checks the same rule again.
             const problem = voucherProblem(draft.type, posting(), (ledgerId) => ledgerById(ledgerId)?.group);
             if (problem) throw new Error(problem);
-            await offerTds(draft, used);
             entries = posting();
 
             const bills = used.flatMap((l) => (l.bills ?? []).map((b) => ({ ledgerId: l.ledgerId, type: b.type, ref: b.ref, amount: (l.side === 'Dr' ? 1 : -1) * (toPaise(b.amount) ?? 0) })));
@@ -1088,7 +1068,7 @@ function ledgerDialog(ledger, { onSaved, group } = {}) {
           details: {
             state: get('state'), country: get('country'), regType: get('regType'), phone: get('phone'), whatsapp: get('whatsapp'), email: get('email'), pan: get('pan').toUpperCase(), contact: get('contact'),
             billWise: data.has('billWise'), creditDays: days, creditLimit: limit, interest, bank: get('bank'), account: get('account'), ifsc: get('ifsc').toUpperCase(),
-            tdsNature: get('tdsNature'), priceLevel: get('priceLevel'),
+            tdsNature: get('tdsNature'), tcsNature: get('tcsNature'), priceLevel: get('priceLevel'),
           },
         };
         save.disabled = true;
@@ -1119,7 +1099,7 @@ function ledgerDialog(ledger, { onSaved, group } = {}) {
       h('div', { class: 'row' }, input('Contact person', 'contact', x.contact, { maxlength: 80 }), input('E-mail', 'email', x.email, { maxlength: 120, type: 'email' }))),
     section('Tax registration',
       h('div', { class: 'row' }, choose('Registration type', 'regType', x.regType, [['', '—'], ...REGISTRATION_TYPES.map((t) => [t, t])]), input('GSTIN/UIN', 'gstin', ledger?.gstin, { maxlength: 15 }), input('PAN / IT no.', 'pan', x.pan, { maxlength: 10 })),
-      h('div', { class: 'row' }, choose('TDS nature of payment', 'tdsNature', x.tdsNature, masters.names('tdsnature')), choose('Price level', 'priceLevel', x.priceLevel, [['', '—'], ...levels]))),
+      h('div', { class: 'row' }, choose('TCS nature of goods', 'tcsNature', x.tcsNature, masters.names('tcsnature')), choose('TDS nature of payment', 'tdsNature', x.tdsNature, masters.names('tdsnature')), choose('Price level', 'priceLevel', x.priceLevel, [['', '—'], ...levels]))),
     bank,
     error,
     h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Cancel')),
@@ -1288,6 +1268,7 @@ function viewReports(kind = 'trial') {
     h('h2', {}, REPORTS[kind] ?? REPORTS.trial),
     h('div', { class: 'filters' }, kind !== 'outstanding' && dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), kind !== 'gst' && detailToggle(), printButton()),
     body,
+    ['trial', 'pl'].includes(kind) && masters.of('budget').length > 0 && h('details', {}, h('summary', {}, 'Budget Variance (budget periods)'), viewMore('budget').at(-1)),
   ];
 }
 

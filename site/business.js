@@ -456,6 +456,19 @@ export function businessViews(ui) {
   function viewInvoice(mode, value) {
     if (state.user.role === 'viewer') return [h('p', {}, 'Aapke paas sirf dekhne ki permission hai.')];
     const kind = Object.hasOwn(INVOICE_KINDS, value) ? value : 'sales';
+    if (mode === 'note') {
+      const note = state.vouchers.find(v => v.id === value && ['Delivery Note', 'Receipt Note'].includes(v.type));
+      if (!note || state.vouchers.some(v => v.invoice?.tracking === value)) return [h('p', {}, 'Note missing or already invoiced.')];
+      if (draft?.tracking !== value || draft.id) {
+        const partyId = note.doc.partyId;
+        draft = { ...freshInvoice(note.type === 'Delivery Note' ? 'sales' : 'purchase'), partyId,
+          interstate: isInterstate(state.ledgers.find(l => l.id === partyId)), ref: note.doc.ref, tracking: value,
+          lines: note.doc.lines.map(l => {
+            const item = state.items.find(i => i.id === l.itemId);
+            return { ...blankLine(), ...l, qty: String(l.qty), rate: plain(l.rate), gst: item?.gst || 0, cessRate: item?.cessRate || '' };
+          }) };
+      }
+    }
     if (mode === 'edit' && draft?.id !== value) return [h('a', { href: `#voucher/${value}` }, 'Invoice kholein')];
     if (mode !== 'edit' && (!draft || draft.id || (mode === 'new' && draft.kind !== kind))) draft = freshInvoice(mode === 'new' ? kind : 'sales');
     return [
@@ -627,7 +640,7 @@ export function businessViews(ui) {
         if (password) run(reset, async () => { await api('PUT', `members/${m.id}`, { password }); toast('Password reset ho gaya.'); });
       } }, 'Password reset');
       const rights = h('button', { class: 'btn small', onclick: () => rightsDialog(m) }, 'Permission');
-      return [m.email, { staff: 'Staff', entry: 'Data entry', sales: 'Sales / POS', viewer: 'Viewer' }[m.role] ?? m.role, h('div', { class: 'row end' }, rights, reset, remove)];
+      return [m.email, { staff: 'Accountant', auditor: 'Auditor', entry: 'Data entry', sales: 'Sales / POS', viewer: 'Viewer' }[m.role] ?? m.role, h('div', { class: 'row end' }, rights, reset, remove)];
     });
     return [
       table([col('Email'), col('Role'), num('')], rows, { empty: 'Abhi sirf aap hain.' }),
@@ -642,7 +655,7 @@ export function businessViews(ui) {
         },
         field('Email', { name: 'email', type: 'email', required: true, maxlength: 120, autocomplete: 'off' }),
         field('Password (kam se kam 8)', { name: 'password', type: 'password', required: true, minlength: 8, maxlength: 128, autocomplete: 'new-password' }),
-        selectField('Role', { name: 'role' }, [option('staff', 'Staff — entry aur edit, delete nahi'), option('entry', 'Data entry — sirf nayi voucher entry'), option('sales', 'Sales — sirf naya sales / POS bill'), option('viewer', 'Viewer — sirf dekhna')]),
+        selectField('Role', { name: 'role' }, [option('auditor', 'Auditor — read only + Edit Log'), option('staff', 'Accountant — entry aur edit, delete nahi'), option('entry', 'Data entry — sirf nayi voucher entry'), option('sales', 'Sales — sirf naya sales / POS bill'), option('viewer', 'Viewer — sirf dekhna')]),
       ),
     ];
   }

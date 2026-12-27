@@ -23,7 +23,11 @@ page.on('dialog', (d) => d.accept(d.type() === 'prompt' ? '10' : undefined)); //
 
 const box = page.locator('dialog[open]').last();
 const key = (k) => page.keyboard.press(k);
-const atHash = (h) => page.waitForFunction((x) => (location.hash || '#home') === x, h);
+const atHash = async (h) => {
+  await page.waitForFunction((x) => (location.hash || '#home') === x, h);
+  // The URL changes before the hashchange handler renders the new screen.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+};
 const go = async (h) => { await page.evaluate((x) => { location.hash = x; }, h); await atHash(h); };
 const closed = () => page.waitForFunction(() => !document.querySelector('dialog[open]'));
 const accept = async () => { await key('Control+a'); await closed(); };
@@ -70,6 +74,7 @@ try {
   await step('keys: hot letter, Esc, Alt+G, F2, Alt+F2', async () => {
     await key('h');
     await atHash('#chart');
+    await page.getByText('28 predefined groups', { exact: false }).first().waitFor();
     assert.ok((await pageText()).includes('28 predefined groups (15 primary + 13 sub-groups)'));
     await key('Escape');
     await atHash('#home');
@@ -262,7 +267,7 @@ try {
   });
 
   await step('every screen and top menu opens without an error', async () => {
-    for (const hash of ['#create', '#alter', '#alter/group', '#alter/item', '#alter/unit', '#chart', '#chart/stock', '#company', '#settings/features', '#settings/config', '#settings/users', '#masters',
+    for (const hash of ['#more/notes', '#more/tcs27eq', '#more/attendance', '#tools/cheques', '#masters/tcsnature', '#masters/production', '#create', '#alter', '#alter/group', '#alter/item', '#alter/unit', '#chart', '#chart/stock', '#company', '#settings/features', '#settings/config', '#settings/users', '#masters',
       '#masters/unit', '#masters/bom', '#masters/group', '#masters/godown', '#ledgers', '#items', '#daybook', '#reports/pl', '#reports/gst', '#reports/outstanding', '#more', '#more/dashboard', '#more/ratios',
       '#more/groups', '#more/bills', '#more/godown', '#more/batch', '#more/mfg', '#more/cashbank', '#more/cashflow', '#group/Current%20Assets', '#group/Capital%20Account/bs', '#more/stockgroups', '#tools', '#tools/data', '#tools/company', '#tools/banking', '#extra', '#payroll', '#invoice/new/purchase', '#doc/new/0']) {
       await go(hash);

@@ -14,8 +14,8 @@ export function masterHub(ui) {
   const TYPES = [
     ['Accounting Masters', [['group', 'Group'], ['ledger', 'Ledger'], ['currency', 'Currency'], ['vouchertype', 'Voucher Type'], ['costcategory', 'Cost Category'], ['costcentre', 'Cost Centre'], ['budget', 'Budget']]],
     ['Inventory Masters', [['stockgroup', 'Stock Group'], ['stockcategory', 'Stock Category'], ['item', 'Stock Item'], ['unit', 'Unit'], ['godown', 'Godown / Location'], ['bom', 'Bill of Materials'], ['pricelist', 'Price Level / Price List']]],
-    ['Payroll Masters', [['employee', 'Employee'], ['payhead', 'Pay Head'], ['leavetype', 'Leave Type']]],
-    ['Statutory & Voucher Set-up', [['tdsnature', 'TDS Nature of Payment'], ['challan', 'TDS / GST Challan'], ['numbering', 'Voucher Numbering'], ['vchclass', 'Voucher Class']]],
+    ['Payroll Masters', [['employee', 'Employee'], ['payhead', 'Pay Head'], ['production', 'Production Type'], ['leavetype', 'Leave Type']]],
+    ['Statutory & Voucher Set-up', [['tcsnature', 'TCS Nature of Goods'], ['tdsnature', 'TDS Nature of Payment'], ['challan', 'TDS / GST Challan'], ['numbering', 'Voucher Numbering'], ['vchclass', 'Voucher Class']]],
   ];
   const labelOf = (kind) => TYPES.flatMap(([, list]) => list).find(([k]) => k === kind)?.[1];
   const create = (kind) => (kind === 'ledger' ? ledgerDialog() : kind === 'item' ? biz.itemDialog() : masters.editMaster(kind));

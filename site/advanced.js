@@ -56,7 +56,7 @@ export function advancedReports({ state, h, showDate, today, fyStart, toast, api
   }
 
   /* ── TDS working papers ── */
-  const deducted = (p) => state.vouchers.filter((v) => v.meta?.tds?.amount && inRange(v, p)).map((v) => ({ date: v.date, ...v.meta.tds }));
+  const deducted = (p) => state.vouchers.filter((v) => v.meta?.tds?.amount && v.meta.tds.kind !== 'TCS' && inRange(v, p)).map((v) => ({ date: v.date, ...v.meta.tds }));
   const payrollRows = (p) => state.vouchers.filter((v) => v.meta?.payroll && inRange(v, p)).flatMap((v) => v.meta.payroll.rows.map((r) => ({ ...r, month: v.meta.payroll.month })));
   const total = (rows, key) => rows.reduce((t, r) => t + (r[key] || 0), 0);
 
@@ -64,10 +64,13 @@ export function advancedReports({ state, h, showDate, today, fyStart, toast, api
     const range = yearDates(p);
     const list = of('challan').filter((m) => m.data.date >= range.from && m.data.date <= range.to);
     const paid = list.filter((m) => m.data.type === 'TDS').reduce((t, m) => t + m.data.amount, 0);
+    const collected = total(state.vouchers.filter(v => v.meta?.tds?.kind === 'TCS' && inRange(v, range)).map(v => v.meta.tds), 'amount');
+    const deposited = total(list.filter(m => m.data.type === 'TCS').map(m => m.data), 'amount');
     const cut = total(deducted(range), 'amount') + total(payrollRows(range), 'tds');
     return h('div', {}, h('a', { class: 'btn', href: '#masters/challan' }, 'Challan jodein / badlein'),
       grid('challans', ['Tarikh', 'Type', 'Challan no.', 'BSR / CIN', 'Section', 'Amount'], list.map(({ data: d }) => [showDate(d.date), d.type, d.no, d.bsr, d.section, money(d.amount)])),
-      grid('tds-payable', ['TDS / TCS', 'Amount'], [['Kaata gaya', money(cut)], ['Challan se jama', money(paid)]], ['Baaki', money(cut - paid)]),
+      grid('tcs-payable', ['TCS', 'Amount'], [['Collected', money(collected)], ['Deposited', money(deposited)]], ['Payable', money(collected - deposited)]),
+      grid('tds-payable', ['TDS', 'Amount'], [['Kaata gaya', money(cut)], ['Challan se jama', money(paid)]], ['Baaki', money(cut - paid)]),
       note('Ye sirf record hai. Tax portal par khud jama karein; payment ka voucher alag banayein.'));
   }
 

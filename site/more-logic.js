@@ -102,14 +102,18 @@ export function cmp08(vouchers, rate, period = {}) {
 export function pendingOrders(vouchers, type) {
   const sales = type === 'Sales Order';
   const done = new Map();
-  const add = (ref, l) => done.set(`${ref}\u0000${l.itemId}`, (done.get(`${ref}\u0000${l.itemId}`) ?? 0) + l.qty);
+  const keyOf = (party, ref, item) => JSON.stringify([party || '', String(ref), item]);
+  const add = (party, ref, l) => {
+    const key = keyOf(party, ref, l.itemId);
+    done.set(key, (done.get(key) ?? 0) + l.qty);
+  };
   for (const v of vouchers) {
-    if (v.type === (sales ? 'Delivery Note' : 'Receipt Note')) for (const l of v.doc.lines) add(v.doc.ref, l);
-    if (v.invoice && !v.invoice.tracking && v.type === (sales ? 'Sales' : 'Purchase')) for (const l of v.invoice.lines) add(v.invoice.ref, l);
+    if (v.type === (sales ? 'Delivery Note' : 'Receipt Note')) for (const l of v.doc.lines) add(v.doc.partyId, v.doc.ref, l);
+    if (v.invoice && !v.invoice.tracking && v.type === (sales ? 'Sales' : 'Purchase')) for (const l of v.invoice.lines) add(v.invoice.party?.id, v.invoice.ref, l);
   }
   return vouchers.filter((v) => v.type === type).flatMap((v) => v.doc.lines.map((l) => {
     const ref = v.doc.ref || numberOf(v);
-    const key = `${ref}\u0000${l.itemId}`;
+    const key = keyOf(v.doc.partyId, ref, l.itemId);
     const used = Math.min(done.get(key) ?? 0, l.qty);
     done.set(key, (done.get(key) ?? 0) - used);
     return { v, line: l, ref, itemId: l.itemId, ordered: l.qty, used, pending: Math.round((l.qty - used) * 1000) / 1000 };

@@ -1,3 +1,4 @@
+import { tdsDue } from '../../site/more-logic.js';
 /**
  * Bahi Khata API — Cloudflare Pages Function, served at /api/*.
  *
@@ -153,7 +154,7 @@ const USER_SQL = `SELECT u.id, u.email, COALESCE(o.company, u.company) AS compan
     COALESCE(m.owner_id, u.id) AS books, COALESCE(m.role, 'owner') AS role, r.data AS rights
   FROM users u LEFT JOIN members m ON m.user_id = u.id LEFT JOIN rights r ON r.user_id = u.id LEFT JOIN users o ON o.id = m.owner_id`;
 
-const publicUser = ({ email, company, role, rights }) => ({ email, company, role, rights: JSON.parse(rights || '{}') });
+const publicUser = ({ email, company, role, rights }) => ({ email, company, role: role === 'auditor' ? 'viewer' : role, auditor: role === 'auditor', rights: JSON.parse(rights || '{}') });
 
 async function currentUser({ db, request, url }) {
   const token = readToken(request, url);
@@ -219,7 +220,7 @@ function contactInput(body) {
 }
 
 /** Party and bank details kept beside a ledger (master kind `ledgerx`, named by the ledger id). */
-const DETAIL_TEXT = ['subGroup', 'state', 'country', 'regType', 'phone', 'whatsapp', 'email', 'pan', 'bank', 'account', 'ifsc', 'tdsNature', 'priceLevel', 'contact'];
+const DETAIL_TEXT = ['subGroup', 'state', 'country', 'regType', 'phone', 'whatsapp', 'email', 'pan', 'bank', 'account', 'ifsc', 'tdsNature', 'tcsNature', 'priceLevel', 'contact'];
 const DETAIL_NUMBERS = ['creditDays', 'creditLimit', 'interest'];
 
 function detailsInput(value) {
@@ -328,11 +329,12 @@ async function voucherInput(db, books, body) {
 
 /** Extra voucher details (cheque, cost centre, bill ref, TDS, payroll, …). */
 const META_KEYS = ['chequeNo', 'bankDate', 'billRef', 'costCentre', 'optional', 'postDated', 'currency', 'fxRate', 'fxAmount',
-  'irn', 'ackNo', 'ewayNo', 'vehicle', 'distance', 'tds', 'payroll', 'voucherNo', 'voucherType', 'reference', 'refDate', 'bills', 'costs', 'signedQr', 'fxAdjust', 'mode', 'acct', 'cancelled'];
+  'irn', 'ackNo', 'ewayNo', 'vehicle', 'transporter', 'distance', 'bankDates', 'tds', 'payroll', 'voucherNo', 'voucherType', 'reference', 'refDate', 'bills', 'costs', 'signedQr', 'fxAdjust', 'mode', 'acct', 'cancelled'];
 
 function metaInput(value) {
   const meta = {};
   for (const key of META_KEYS) if (value?.[key]) meta[key] = value[key];
+  if (meta.bankDates && Object.values(meta.bankDates).some(d => d && !isRealDate(d))) fail(400, 'Invalid bank date');
   if (meta.bankDate && !isRealDate(meta.bankDate)) fail(400, 'Bank date galat hai.');
   if (meta.refDate && !isRealDate(meta.refDate)) fail(400, 'Reference date galat hai.');
   if (meta.reference) meta.reference = text(meta.reference, 'Reference no.', { max: 40 });
@@ -605,8 +607,53 @@ async function newVoucherRow(db, books, id, type, date, narration, { voucherNo =
   return { pre, insert, label };
 }
 
+// One party per automatic assessment. Store untaxed bases too, for FY thresholds.
+async function assess(db, books, type, date, entries, meta, taxable, exclude = '') {
+  if (!['Sales', 'Purchase', 'Journal'].includes(type) || meta.tds || meta.optional) return;
+  const rules = await db.prepare(`SELECT x.name party, n.name, n.kind, n.data FROM masters x JOIN masters n
+    ON n.user_id=x.user_id AND ((n.kind='tdsnature' AND n.name=json_extract(x.data,'$.tdsNature'))
+    OR (n.kind='tcsnature' AND n.name=json_extract(x.data,'$.tcsNature')))
+    WHERE x.user_id=? AND x.kind='ledgerx'`).bind(books).all();
+  for (const rule of rules.results) {
+    const collect = rule.kind === 'tcsnature';
+    if (type !== 'Journal' && collect !== (type === 'Sales')) continue;
+    const party = entries.find(e => e.ledgerId === rule.party && (e.amount > 0) === collect);
+    if (!party) continue;
+    const data = JSON.parse(rule.data);
+    const kind = collect ? 'TCS' : 'TDS';
+    const year = Number(date.slice(0,4)) - Number(date.slice(5,7) < '04');
+    const history = await db.prepare(`SELECT m.data FROM voucher_meta m JOIN vouchers v ON v.id=m.voucher_id
+      WHERE m.user_id=? AND v.date BETWEEN ? AND ? AND json_extract(m.data,'$.tds.partyId')=? AND v.id<>? ORDER BY v.date, v.rowid`).bind(books, `${year}-04-01`, date, party.ledgerId, exclude).all();
+    const earlier = [];
+    for (const row of history.results) {
+      const prior = JSON.parse(row.data), t = prior.tds;
+      if (prior.cancelled || prior.optional || (t.kind || 'TDS') !== kind || t.section !== (data.section || rule.name)) continue;
+      if (t.amount && t.base > t.bill) for (const b of earlier) b.taxed = true;
+      earlier.push({ amount: t.bill ?? t.base, taxed: t.amount > 0 });
+    }
+    let bill = taxable;
+    if (bill == null) {
+      const duties = await db.prepare("SELECT id FROM ledgers WHERE user_id=? AND grp='Duties & Taxes'").bind(books).all();
+      bill = Math.abs(party.amount) - entries.filter(e => duties.results.some(l => l.id === e.ledgerId)).reduce((a,e) => a + Math.abs(e.amount), 0);
+    }
+    if (!(bill > 0 && data.rate > 0 && data.rate <= 100)) return;
+    const { base, tax } = tdsDue(data, bill, earlier);
+    meta.tds = { kind, section: data.section || rule.name, partyId: rule.party, bill, base, rate: data.rate, amount: tax };
+    if (!tax) return;
+    if (!collect && tax >= -party.amount) fail(400, 'TDS exceeds party credit. Review threshold.');
+    const splits = (meta.bills || []).filter(b => b.ledgerId === rule.party);
+    if (splits.length > 1) fail(400, 'Use manual tax for split bills.');
+    if (splits.length) splits[0].amount += tax;
+    party.amount += tax;
+    entries.push({ ledgerId: await namedLedger(db, books, `${kind} Payable`, 'Duties & Taxes'), amount: -tax });
+    assertBalanced(entries);
+    return;
+  }
+}
+
 async function createVoucher({ db, user, body }) {
   const { type, date, narration, entries, meta } = await voucherInput(db, user.books, body);
+  await assess(db, user.books, type, date, entries, meta, meta.acct?.taxable);
   const id = crypto.randomUUID();
   const { pre, insert, label } = await newVoucherRow(db, user.books, id, type, date, narration, { voucherNo: meta.voucherNo, before: body.insertBefore, needNo: true });
   delete meta.voucherNo; // set by `label`, never taken as sent
@@ -626,6 +673,10 @@ async function updateVoucher({ db, user, body, id }) {
   if (old.cancelled) fail(409, 'Cancelled voucher badla nahi ja sakta.');
   if (old.doc) fail(409, 'Ye stock voucher hai — ise uski screen se badlein.');
   const { date, narration, entries, meta } = await voucherInput(db, user.books, body);
+  if (meta.acct && old.tds?.kind) {
+    delete meta.tds;
+    await assess(db, user.books, voucher.type, date, entries, meta, meta.acct.taxable, id);
+  }
   const setup = await numberingOf(db, user.books, voucher.type);
   if (setup?.method === 'manual') meta.voucherNo = await manualNo(db, user.books, voucher.type, meta.voucherNo ?? old.voucherNo, id);
   else if (old.voucherNo) meta.voucherNo = old.voucherNo;
@@ -897,10 +948,23 @@ async function saveInvoice(ctx) {
     if (prior?.imported) keepImported(kind, invoice, prior);
   }
   const voucherId = id ?? crypto.randomUUID();
+  if (invoice.tracking) {
+    const note = await snapshot(db, user.books, invoice.tracking);
+    const expected = { sales: 'Delivery Note', purchase: 'Receipt Note' }[invoice.kind];
+    const signature = lines => lines.map(l => JSON.stringify([l.itemId, l.qty, l.batch || '', l.godown || ''])).sort().join('|');
+    if (!note?.meta.doc || note.type !== expected || note.meta.cancelled ||
+        (note.meta.doc.partyId && note.meta.doc.partyId !== invoice.party.id) || signature(note.meta.doc.lines) !== signature(invoice.lines)) fail(400, 'Challan party, items or quantities differ.');
+    if (await db.prepare("SELECT 1 FROM invoices WHERE user_id=? AND voucher_id<>? AND json_extract(data,'$.tracking')=?").bind(user.books, voucherId, invoice.tracking).first()) fail(409, 'Challan already invoiced.');
+  }
   const entries = await invoiceEntries(db, user.books, kind, invoice);
   await rejectForeignLedgers(db, user.books, entries);
   assertBalanced(entries);
-  const meta = invoice.imported ? await altered(db, user.books, voucherId, invoice.party.id, entries[0].amount) : null;
+  let meta = invoice.imported ? await altered(db, user.books, voucherId, invoice.party.id, entries[0].amount) : null;
+  if (!invoice.imported && !invoice.payments) {
+    meta = id ? await savedMeta(db, user.books, id) : {};
+    if (meta.tds?.kind) delete meta.tds;
+    await assess(db, user.books, kind.type, date, entries, meta, invoice.taxable, voucherId);
+  }
   const fresh = id ? { label: [] } : await newVoucherRow(db, user.books, voucherId, kind.type, date, narration, { voucherNo: ctx.body.voucherNo });
   const header = id
     ? db.prepare('UPDATE vouchers SET date = ?, narration = ? WHERE id = ? AND user_id = ?').bind(date, narration, id, user.books)
@@ -945,7 +1009,7 @@ async function listMembers({ db, user }) {
 async function createMember({ db, user, body }) {
   const email = emailInput(body.email);
   const password = passwordInput(body.password);
-  if (!['staff', 'entry', 'sales', 'viewer'].includes(body.role)) fail(400, 'Role galat hai.');
+  if (!['staff', 'entry', 'sales', 'viewer', 'auditor'].includes(body.role)) fail(400, 'Role galat hai.');
   if (await db.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first()) fail(409, 'Is email se account pehle se hai.');
   const id = crypto.randomUUID();
   const salt = randomHex(16);
@@ -1104,7 +1168,7 @@ async function updateMeta({ db, user, body, id }) {
   return json({ ok: true });
 }
 
-const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'payhead', 'attendance', 'stockcategory', 'costcategory', 'vouchertype', 'gstsetup', 'numbering', 'printsetup', 'tdsnature', 'challan', 'leavetype', 'vchclass', 'companyinfo'];
+const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'payhead', 'attendance', 'stockcategory', 'costcategory', 'vouchertype', 'gstsetup', 'numbering', 'printsetup', 'tdsnature', 'tcsnature', 'production', 'challan', 'leavetype', 'vchclass', 'companyinfo'];
 const OWNER_KINDS = ['gstsetup', 'numbering', 'printsetup', 'companyinfo'];
 
 function masterInput(body) {
@@ -1273,12 +1337,14 @@ async function getAudit({ db, user }) {
 
 /** What a voucher looked like before it was changed or deleted. */
 async function snapshot(db, userId, id) {
-  const [voucher, entries, meta] = await db.batch([
+  const [voucher, entries, meta, invoice] = await db.batch([
     db.prepare('SELECT type, number, date, narration FROM vouchers WHERE id = ? AND user_id = ?').bind(id, userId),
-    db.prepare('SELECT l.name, e.amount FROM entries e JOIN ledgers l ON l.id = e.ledger_id WHERE e.voucher_id = ? AND e.user_id = ?').bind(id, userId),
+    db.prepare('SELECT e.ledger_id, l.name, e.amount FROM entries e JOIN ledgers l ON l.id = e.ledger_id WHERE e.voucher_id = ? AND e.user_id = ?').bind(id, userId),
     db.prepare('SELECT data FROM voucher_meta WHERE voucher_id = ? AND user_id = ?').bind(id, userId),
+    db.prepare('SELECT data FROM invoices WHERE voucher_id = ? AND user_id = ?').bind(id, userId),
   ]);
-  return voucher.results[0] ? { ...voucher.results[0], entries: entries.results, meta: meta.results[0]?.data } : null;
+  return voucher.results[0] ? { id, ...voucher.results[0], entries: entries.results,
+    invoice: JSON.parse(invoice.results[0]?.data || 'null'), meta: JSON.parse(meta.results[0]?.data || '{}') } : null;
 }
 
 /** Add masters without replacing books. Updates only touch opening balances. */
@@ -1484,6 +1550,7 @@ const PRIVATE_ROUTES = {
 
 /** Owner: everything. Staff: enter and edit. Entry: new vouchers only. Sales: new sales bills only. Viewer: read only. */
 function authorize(role, method, resource, body) {
+  if (role === 'auditor' && resource === 'audit' && method === 'GET') return;
   if (resource === 'password') return;
   const ownerOnly = ['members', 'rights', 'profile', 'companies', 'audit', 'restore', 'import', 'bulk'].includes(resource) || method === 'DELETE';
   const creates = method === 'POST' && ((role === 'entry' && ['vouchers', 'invoices', 'docs'].includes(resource)) || (role === 'sales' && resource === 'invoices' && body.kind === 'sales'));
@@ -1539,12 +1606,19 @@ export async function onRequest({ request, env }) {
       if (request.method !== 'GET') await rejectBlockedType(ctx, resource);
       // Import batches are logged once, when the import finishes.
       if (request.method !== 'GET' && resource !== 'password' && !(resource === 'import' && ctx.body.phase !== 'finish')) {
-        const before = id && ['vouchers', 'invoices', 'docs', 'meta', 'cancel'].includes(resource) ? await snapshot(env.DB, user.books, id) : null;
+        const tracked = ['vouchers', 'invoices', 'docs', 'meta', 'cancel'].includes(resource);
+        const before = id && tracked ? await snapshot(env.DB, user.books, id) : null;
+        if (before?.meta.doc && ['docs', 'cancel', 'vouchers'].includes(resource) &&
+            await env.DB.prepare("SELECT 1 FROM invoices WHERE user_id=? AND json_extract(data,'$.tracking')=?").bind(user.books, id).first()) {
+          fail(409, 'Remove the linked invoice before changing this challan.');
+        }
         const response = await handler(ctx);
         // Any other change ends an unfinished import, so restarting it can never wipe new work.
         if (resource !== 'import') await env.DB.prepare('DELETE FROM imports WHERE user_id = ?').bind(user.books).run();
         const { password, ...sent } = ctx.body;
-        const detail = JSON.stringify(before ? { before } : resource === 'restore' ? {} : sent).slice(0, 4000);
+        const voucherId = tracked && (id || (await response.clone().json()).id);
+        const after = voucherId && request.method !== 'DELETE' ? await snapshot(env.DB, user.books, voucherId) : null;
+        const detail = tracked ? JSON.stringify({ voucherId, before, after }) : JSON.stringify(resource === 'restore' ? {} : sent).slice(0, 4000);
         await env.DB
           .prepare('INSERT INTO audit (user_id, at, email, action, detail) VALUES (?, ?, ?, ?, ?)')
           .bind(user.books, now(), user.email, `${request.method} ${resource}`, detail)

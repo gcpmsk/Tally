@@ -215,3 +215,24 @@ PHASE 4 (27-12-2026): IMPORT / EXPORT AUR LOCAL TEST
   Generated PDF par browser test hua. Scans/OCR nahi; custom columns, wrapped names,
   inferred Dr/Cr aur closing-as-opening ko save se pehle original se milaayein.
   Pehle likhi XML field limitations ab bhi lagu hain.
+
+PHASE 5 (27-12-2026) — Advanced modules, local verification
+- Sales/Purchase Orders Outstanding → pending qty se Delivery/Receipt Note.
+  Party + reference + item matching. Pending Challans → full note ka invoice.
+  Same party ke liye unique order ref rakhein. Partial invoicing per note nahi.
+- Bank reconciliation: per-line date, CSV/XLSX (date, signed amount, optional UTR).
+  Ambiguous match skip. Cheque Register: post-dated payments, local X/Y mm layout,
+  A/c Payee. Bank stationery par test print aur bank dates after edits verify karein.
+- Ledger par TDS/TCS nature select karein. New single-party non-POS entries par
+  configured single/yearly limits, 26Q/27EQ working, payable less challans.
+  Historical imports, backdated changes, multiple parties, manual splits aur
+  altered journals ka tax manually check karein. Tax invoice total aur party posting
+  alag ho sakte hain. NIC B2B JSON fields/HSN checks; actual upload not verified.
+- Production types, monthly attendance sheet, group/ledger date-range budgets,
+  Trial Balance aur P&L me expandable variance. Production quantity record only.
+- Accountant (staff), Auditor (read + audit), individual voucher before/after
+  snapshots. Report hiding UI only. Log last 500; separate audit write, import/
+  restore batch logs. MCA compliance aur full Silver/Gold parity certified nahi.
+- Local tests: 54 unit + 11 API pass. Chromium 21 steps: debtor, creditor, stock,
+  Manufacturing, GST Sales, Receipt, Trial Balance & Balance Sheet difference ₹0.00,
+  0 console errors / failed API requests. Temporary test databases removed.

@@ -9,6 +9,7 @@ import { tdsDue } from '../../site/more-logic.js';
  * Set the variable ALLOW_SIGNUP=0 to stop new accounts being created.
  */
 import {
+  unbilled,
   DEFAULT_LEDGERS,
   DOC_TYPES,
   GROUPS,
@@ -951,10 +952,12 @@ async function saveInvoice(ctx) {
   if (invoice.tracking) {
     const note = await snapshot(db, user.books, invoice.tracking);
     const expected = { sales: 'Delivery Note', purchase: 'Receipt Note' }[invoice.kind];
-    const signature = lines => lines.map(l => JSON.stringify([l.itemId, l.qty, l.batch || '', l.godown || ''])).sort().join('|');
-    if (!note?.meta.doc || note.type !== expected || note.meta.cancelled ||
-        (note.meta.doc.partyId && note.meta.doc.partyId !== invoice.party.id) || signature(note.meta.doc.lines) !== signature(invoice.lines)) fail(400, 'Challan party, items or quantities differ.');
-    if (await db.prepare("SELECT 1 FROM invoices WHERE user_id=? AND voucher_id<>? AND json_extract(data,'$.tracking')=?").bind(user.books, voucherId, invoice.tracking).first()) fail(409, 'Challan already invoiced.');
+    if (!note?.meta.doc || note.type !== expected || note.meta.cancelled || note.meta.optional || date < note.date ||
+        (note.meta.doc.partyId && note.meta.doc.partyId !== invoice.party.id)) fail(400, 'Check challan date and party.');
+    const prior = await db.prepare("SELECT data FROM invoices WHERE user_id=? AND voucher_id<>? AND json_extract(data,'$.tracking')=?")
+      .bind(user.books, voucherId, invoice.tracking).all();
+    const billed = prior.results.flatMap(row => JSON.parse(row.data).lines);
+    if (unbilled(note.meta.doc.lines, [...billed, ...invoice.lines]).excess) fail(409, 'Quantity exceeds pending challan stock.');
   }
   const entries = await invoiceEntries(db, user.books, kind, invoice);
   await rejectForeignLedgers(db, user.books, entries);
@@ -1330,9 +1333,12 @@ async function deleteCompany({ db, user, id }) {
   return json({ ok: true });
 }
 
-async function getAudit({ db, user }) {
-  const rows = await db.prepare('SELECT at, email, action, detail FROM audit WHERE user_id = ? ORDER BY at DESC LIMIT 500').bind(user.books).all();
-  return json({ rows: rows.results });
+async function getAudit({ db, user, url }) {
+  const cursor = Number(url.searchParams.get('before') || Number.MAX_SAFE_INTEGER);
+  if (!Number.isSafeInteger(cursor) || cursor < 1) fail(400, 'Invalid audit cursor');
+  const { results } = await db.prepare('SELECT rowid AS seq, at, email, action, detail FROM audit WHERE user_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 51')
+    .bind(user.books, cursor).all();
+  return json({ rows: results.slice(0, 50), next: results.length > 50 ? results[49].seq : null });
 }
 
 /** What a voucher looked like before it was changed or deleted. */

@@ -1,3 +1,4 @@
+import { checkPayHead } from './books.js';
 /**
  * Tally XML ⇄ Bahi Khata data. Tally writes debit amounts as NEGATIVE numbers,
  * this app stores debit as positive, so signs are flipped both ways.
@@ -74,7 +75,7 @@ const yes = (n, tag) => /^yes$/i.test(val(n, tag));
 const GROUP_ALIASES = { 'Bank OCC A/c': 'Bank OD A/c', 'Bank OD Accounts': 'Bank OD A/c', 'Loans (Liability)': 'Loans', 'Direct Expense': 'Direct Expenses', 'Indirect Expense': 'Indirect Expenses', 'Direct Income': 'Direct Incomes', 'Indirect Income': 'Indirect Incomes', 'Stock-in-Hand': 'Current Assets', 'Income (Direct)': 'Direct Incomes', 'Income (Indirect)': 'Indirect Incomes', 'Expenses (Direct)': 'Direct Expenses', 'Expenses (Indirect)': 'Indirect Expenses', 'Retained Earnings': 'Reserves & Surplus', 'Deposits (Assets)': 'Deposits (Asset)', 'Misc. Expenses (ASSET)': 'Misc. Expenses (Asset)', 'Loans & Advances (Asset)': 'Loans & Advances (Asset)' };
 const TYPE_ALIASES = { 'manufacturing journal': 'Stock Journal', payroll: 'Journal' };
 const ALL_TYPES = [...VOUCHER_TYPES, ...Object.keys(DOC_TYPES)];
-const MASTER_TAGS = new Set(['GROUP', 'LEDGER', 'STOCKGROUP', 'STOCKCATEGORY', 'UNIT', 'GODOWN', 'COSTCATEGORY', 'COSTCENTRE', 'CURRENCY', 'VOUCHERTYPE', 'STOCKITEM', 'VOUCHER', 'BUDGET']);
+const MASTER_TAGS = new Set(['GROUP', 'LEDGER', 'STOCKGROUP', 'STOCKCATEGORY', 'UNIT', 'GODOWN', 'COSTCATEGORY', 'COSTCENTRE', 'CURRENCY', 'VOUCHERTYPE', 'STOCKITEM', 'VOUCHER', 'BUDGET', 'PAYHEAD']);
 
 /**
  * @param sources one XML string or many (Masters and Day Book exports together)
@@ -186,7 +187,34 @@ export function fromTallyXml(sources, newId = () => crypto.randomUUID()) {
   }
   const voucherTypes = new Map(nodes('VOUCHERTYPE').map((n) => [nameOf(n).toLowerCase(), val(n, 'PARENT')]));
   for (const n of nodes('VOUCHERTYPE')) if (!ALL_TYPES.includes(nameOf(n))) master('vouchertype', nameOf(n), { parent: val(n, 'PARENT') });
-  if (nodes('BUDGET').length) warnings.push(`${nodes('BUDGET').length} budget import nahi hue — Budgets master me banayein.`);
+  for (const n of nodes('BUDGET')) {
+    const periods = lists(n, 'BUDGETPERIODS.LIST', 'BUDGETPERIOD.LIST');
+    for (const period of periods.length ? periods : [n]) {
+      const from = isoDate(val(period, 'FROMDATE', 'STARTINGFROM'));
+      const to = isoDate(val(period, 'TODATE', 'ENDINGAT'));
+      const targets = lists(period, 'LEDGERBUDGETS.LIST', 'GROUPBUDGETS.LIST', 'BUDGETALLOCATIONS.LIST');
+      for (const target of targets.length ? targets : [period]) {
+        const group = val(target, 'GROUPNAME');
+        const name = val(target, 'LEDGERNAME') || group;
+        const ledgerId = group ? `group:${group}` : ledgers.get(name.toLowerCase())?.id;
+        const amount = Math.abs(paise(val(target, 'AMOUNT', 'BUDGETAMOUNT')));
+        if (!ledgerId || !amount || !from || !to || from > to) {
+          warnings.push(`Budget ${nameOf(n)}: check ledger, dates and amount.`);
+          continue;
+        }
+        const suffix = targets.length > 1 || periods.length > 1 ? ` / ${name} / ${from}` : '';
+        master('budget', nameOf(n) + suffix, { ledgerId, amount, from, to });
+      }
+    }
+  }
+  for (const n of nodes('PAYHEAD')) {
+    const data = { type: /deduct/i.test(val(n, 'PAYHEADTYPE')) ? 'deduction' : 'earning',
+      calc: val(n, 'CALCULATIONTYPE').toLowerCase() || 'flat', rule: val(n, 'RULE'),
+      employee: val(n, 'EMPLOYEENAME'), value: num(val(n, 'RATE', 'VALUE')) };
+    if (['flat', 'percent', 'slab', 'formula', 'overtime'].includes(data.calc) && checkPayHead(data)) master('payhead', nameOf(n), data);
+    else warnings.push(`Unsupported pay head: ${nameOf(n)}`);
+  }
+  const attendance = new Map();
 
   /* ── stock items ── */
   const items = new Map();
@@ -297,6 +325,28 @@ export function fromTallyXml(sources, newId = () => crypto.randomUUID()) {
     const voucherNo = val(node, 'VOUCHERNUMBER').slice(0, 60);
     const skip = (why) => skipped.push(`${rawType} | ${d} | ${voucherNo} | ${why}`);
     if (yes(node, 'ISCANCELLED') || yes(node, 'ISDELETED')) { skip('cancelled'); continue; }
+    if (d && /^attendance$/i.test(rawType)) {
+      const month = d.slice(0, 7);
+      if (!attendance.has(month)) attendance.set(month, { days: Object.create(null), ot: Object.create(null), leaves: Object.create(null), production: Object.create(null) });
+      const sheet = attendance.get(month);
+      for (const row of lists(node, 'ATTENDANCEENTRIES.LIST', 'ATTENDANCEALLOCATIONS.LIST')) {
+        const employee = val(row, 'NAME', 'EMPLOYEENAME', 'COSTCENTRENAME');
+        const label = val(row, 'ATTENDANCETYPE', 'ATTENDANCETYPENAME');
+        const qty = num(val(row, 'ATTENDANCEVALUE', 'VALUE'));
+        if (!employee || !label || qty < 0) continue;
+        sheet.days[employee] ??= 0;
+        if (/^(present|days present|paid days)$/i.test(label)) sheet.days[employee] += qty;
+        else if (/^(overtime|ot)$/i.test(label)) sheet.ot[employee] = (sheet.ot[employee] || 0) + qty;
+        else {
+          const bucket = /leave|absent/i.test(label) ? sheet.leaves : sheet.production;
+          const values = bucket[employee] ??= Object.create(null);
+          values[label] = (values[label] || 0) + qty;
+        }
+      }
+      if (Object.keys(sheet.days).length) master('attendance', month, sheet);
+      else skip('attendance rows missing');
+      continue;
+    }
     const type = typeOf(rawType);
     if (!type) { skip('ye voucher type support nahi hai'); continue; }
     if (!d) { skip('tarikh nahi mili'); continue; }
@@ -562,6 +612,11 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }, scope = '
   const rows = [
     ...of('group').map((g) => master('GROUP', g.name, tag('PARENT', OUT_GROUPS[g.data.under] || g.data.under))),
     ...ledgers.map((l) => master('LEDGER', l.name, `${tag('PARENT', OUT_GROUPS[l.group] || l.group)}<OPENINGBALANCE>${amount(l.opening)}</OPENINGBALANCE>${tag('PARTYGSTIN', l.gstin)}${l.address ? list('ADDRESS', tag('ADDRESS', l.address)) : ''}${ledgerMore(l)}`)),
+    ...of('budget').map(({ name, data: b }) => master('BUDGET', name,
+      tag('FROMDATE', day(b.from)) + tag('TODATE', day(b.to)) + tag('AMOUNT', (b.amount / 100).toFixed(2)) +
+      (b.ledgerId?.startsWith('group:') ? tag('GROUPNAME', b.ledgerId.slice(6)) : tag('LEDGERNAME', ledger.get(b.ledgerId)?.name)))),
+    ...of('payhead').map(({ name, data: d }) => master('PAYHEAD', name,
+      tag('PAYHEADTYPE', d.type) + tag('CALCULATIONTYPE', d.calc) + tag('RATE', d.value) + tag('RULE', d.rule) + tag('EMPLOYEENAME', d.employee))),
     ...units.map((u) => master('UNIT', u, '<ISSIMPLEUNIT>Yes</ISSIMPLEUNIT>')),
     ...unused('stockgroup', items.map((i) => i.stockGroup)).map((n) => master('STOCKGROUP', n, tag('PARENT', of('stockgroup').find((m) => m.name === n)?.data.under))),
     ...unused('godown', items.flatMap((i) => [i.godown, ...(i.openingLots ?? []).map((l) => l.godown)])).map((n) => master('GODOWN', n, tag('PARENT', of('godown').find((m) => m.name === n)?.data.under))),

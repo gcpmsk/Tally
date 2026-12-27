@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { amountInWords, calculate, payslip, stockSummary } from '../site/books.js';
+import { movements, unbilled, amountInWords, calculate, payslip, stockSummary } from '../site/books.js';
 import { toTallyXml } from '../site/tally-xml.js';
 
 const item = { id: 'i', openingQty: 10, openingRate: 100 };
@@ -27,4 +27,14 @@ test('Tally XML export writes debit as negative', () => {
   const xml = toTallyXml({ ledgers: [{ id: 'a', name: 'A & B', group: 'Cash-in-Hand', opening: 500 }], items: [], vouchers: [] });
   assert.match(xml, /A &amp; B/);
   assert.match(xml, /<OPENINGBALANCE>-5\.00</);
+});
+
+test('partial receipt billing values pending lots once, respecting report date', () => {
+  const line = { itemId: 'i', qty: 10, rate: 100, batch: 'B' };
+  const note = { id: 'n', type: 'Receipt Note', date: '2026-05-01', doc: { lines: [line] } };
+  const invoice = { date: '2026-05-03', invoice: { kind: 'purchase', tracking: 'n', lines: [{ ...line, qty: 4, taxable: 480 }] } };
+  const totals = to => movements([], [note, invoice], to).reduce(([q,c], m) => [q + m.qty, c + m.cost], [0,0]);
+  assert.deepEqual(totals('2026-05-02'), [10,1000]);
+  assert.deepEqual(totals('2026-05-03'), [10,1080]);
+  assert.ok(unbilled([line], [{ ...line, batch: 'X' }]).excess);
 });

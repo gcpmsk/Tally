@@ -126,7 +126,7 @@ C) ABHI NAHI BANA
 -----------------
 Tax
 - TDS return file (FVU / NSDL format); asli Form 130 / 131 TRACES se aate hain
-- Item Invoice par TDS apne aap (sirf Journal / Purchase voucher me hai), TCS apne aap
+- TDS/TCS automatic single-party cases Phase 5 me bane; multi-party/backdated checks baaki
 Data aur security
 - TDL customisation
 - TallyVault jaisa online data encryption (sirf backup file lock hoti hai)
@@ -134,7 +134,7 @@ Data aur security
 - Bina internet nayi entry karna
 Dusra
 - Poori app Hindi me aur baaki bhashayein
-- Tally XML se budget, pay head aur attendance import; XML me pay head export
+- Budget, pay head aur attendance XML ke asli Windows samples se compatibility check
 - POS alag voucher type nahi hai (bill Sales me save hota hai)
 
 D) DHYAN DEIN - SEEMA AUR JAANCH BAAKI
@@ -153,7 +153,7 @@ D) DHYAN DEIN - SEEMA AUR JAANCH BAAKI
 - Tally se aaye bill me reverse charge / cess wala edit nahi hota.
 - Composition setting sirf naye bill par lagti hai; purane bill waise rehte hain.
 - Data entry / Sales user ko Edit button dikh sakta hai, par server mana karta hai.
-- POS me Card / UPI pehle Bank ledger me jaata hai.
+- POS me Card / UPI ke liye bank chunein; default pehla bank hai.
 - Group company me opening stock ka farak aur aapas ki sales / purchase khud dekhein.
 - Tally bill edit me ek se zyada sales / tax ledger ho to raqam ek ledger me
   aa jaati hai; ek se zyada bill reference / cost centre ka batwara hat jaata hai.
@@ -219,7 +219,7 @@ PHASE 4 (27-12-2026): IMPORT / EXPORT AUR LOCAL TEST
 PHASE 5 (27-12-2026) — Advanced modules, local verification
 - Sales/Purchase Orders Outstanding → pending qty se Delivery/Receipt Note.
   Party + reference + item matching. Pending Challans → full note ka invoice.
-  Same party ke liye unique order ref rakhein. Partial invoicing per note nahi.
+  Same party ke liye unique order ref rakhein. Partial invoicing ab available hai.
 - Bank reconciliation: per-line date, CSV/XLSX (date, signed amount, optional UTR).
   Ambiguous match skip. Cheque Register: post-dated payments, local X/Y mm layout,
   A/c Payee. Bank stationery par test print aur bank dates after edits verify karein.
@@ -231,8 +231,21 @@ PHASE 5 (27-12-2026) — Advanced modules, local verification
 - Production types, monthly attendance sheet, group/ledger date-range budgets,
   Trial Balance aur P&L me expandable variance. Production quantity record only.
 - Accountant (staff), Auditor (read + audit), individual voucher before/after
-  snapshots. Report hiding UI only. Log last 500; separate audit write, import/
+  snapshots. Report hiding UI only. Log 50 rows per page; separate audit write, import/
   restore batch logs. MCA compliance aur full Silver/Gold parity certified nahi.
 - Local tests: 54 unit + 11 API pass. Chromium 21 steps: debtor, creditor, stock,
   Manufacturing, GST Sales, Receipt, Trial Balance & Balance Sheet difference ₹0.00,
   0 console errors / failed API requests. Temporary test databases removed.
+
+27-12-2026 — Backlog update
+- Delivery/Receipt Note: kam qty bill karein, Pending Challans se balance ka agla
+  invoice banayein. Batch/godown matching aur report date par pending receipt cost.
+  Ek hi note par simultaneous billing ka load test baaki hai.
+- Edit Log → Older entries. POS Card/UPI ke dono payment ke bank alag chun sakte hain.
+- XML: simple BUDGET aur PAYHEAD import/export, Attendance voucher se monthly
+  present days, overtime, leave aur production import. Generated XML par test;
+  unknown tags, salary rules aur attendance totals actual payroll se milaayein.
+- 56 unit, 11 API aur 21 Chromium smoke steps pass. TB/BS difference ₹0.00,
+  0 console errors / failed API calls in smoke. Temporary D1 data removed.
+- B/C/D ki external services, offline writes, sync, TDL, encryption, translations,
+  statutory certification aur baaki listed limitations ko complete nahi maana hai.

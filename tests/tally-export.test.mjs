@@ -39,3 +39,18 @@ test('XML export carries bill-wise, cost centre, bank date, BOM, price list and 
   assert.deepEqual([of('pricelist')[0].data.level, of('pricelist')[0].data.rate, of('pricelist')[0].data.disc], ['Retail', 1200, 5]);
   assert.deepEqual(of('employee')[0].data, data.masters[4].data);
 });
+
+test('budget ledger remapping, pay head round trip and monthly attendance', () => {
+  const masters = [
+    { kind: 'budget', name: 'Target', data: { ledgerId: 's', from: '2026-04-01', to: '2026-04-30', amount: 123456 } },
+    { kind: 'payhead', name: 'Bonus', data: { type: 'earning', calc: 'percent', value: 5 } },
+  ];
+  const xml = toTallyXml({ ...data, masters }, 'masters');
+  const attendance = `<VOUCHER VCHTYPE="Attendance"><DATE>20260401</DATE><ATTENDANCEENTRIES.LIST><NAME>Ram</NAME><ATTENDANCETYPE>Present</ATTENDANCETYPE><ATTENDANCEVALUE>22 Days</ATTENDANCEVALUE></ATTENDANCEENTRIES.LIST></VOUCHER>`;
+  const result = fromTallyXml([xml, attendance]).data;
+  const get = kind => result.masters.find(m => m.kind === kind).data;
+  assert.equal(get('budget').ledgerId, result.ledgers.find(l => l.name === 'Sales').id);
+  assert.equal(get('budget').amount, 123456);
+  assert.equal(get('payhead').value, 5);
+  assert.equal(get('attendance').days.Ram, 22);
+});

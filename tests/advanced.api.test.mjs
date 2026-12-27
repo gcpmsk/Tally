@@ -77,6 +77,11 @@ test('numbering, extra charges, two payments and per-user limits', async () => {
   assert.equal(amount(issued, buyer.data.id), 119000);
   assert.equal((await owner('POST', 'invoices', sale)).status, 409);
   assert.equal((await owner('DELETE', `vouchers/${sale.tracking}`)).status, 409);
+  const partial = await owner('POST', 'docs', { ...sale, type: 'Delivery Note', ref: 'SO2' });
+  const issue = qty => owner('POST', 'invoices', { ...sale, tracking: partial.data.id, lines: [{ ...sale.lines[0], qty }] });
+  assert.equal((await issue(4)).status, 201);
+  assert.equal((await issue(7)).status, 409);
+  assert.equal((await issue(6)).status, 201);
   const auditor = client();
   const login = { email: `audit-${stamp}@example.com`, password };
   assert.equal((await owner('POST', 'members', { ...login, role: 'auditor' })).status, 201);

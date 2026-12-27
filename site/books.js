@@ -186,13 +186,35 @@ export function computeInvoice(lines, interstate = false, reverse = false, extra
 
 const round3 = (n) => Math.round(n * 1000) / 1000;
 
+// Consume quantities in line order, without merging different batches or godowns.
+export function unbilled(lines, billed) {
+  const key = l => JSON.stringify([l.itemId, l.batch || '', l.godown || '']);
+  const used = new Map();
+  for (const l of billed) used.set(key(l), round3((used.get(key(l)) || 0) + l.qty));
+  const remaining = lines.map(l => {
+    const taken = Math.min(used.get(key(l)) || 0, l.qty);
+    used.set(key(l), round3((used.get(key(l)) || 0) - taken));
+    return { ...l, qty: round3(l.qty - taken) };
+  });
+  return { remaining, excess: [...used.values()].some(q => q > 0) };
+}
+
+export function trackedLines(vouchers) {
+  const map = new Map();
+  for (const { invoice } of vouchers) if (invoice?.tracking) {
+    if (!map.has(invoice.tracking)) map.set(invoice.tracking, []);
+    map.get(invoice.tracking).push(...invoice.lines);
+  }
+  return map;
+}
+
 /**
  * Every stock movement in date order. `qty` is signed; `cost` / `costQty` feed
  * the weighted average. An invoice made against a delivery / receipt note
  * (`invoice.tracking`) moves no goods again.
  */
 export function movements(items, vouchers, to = '') {
-  const invoiced = new Set(vouchers.map((v) => v.invoice?.tracking).filter(Boolean));
+  const invoiced = trackedLines(vouchers.filter(v => !to || v.date <= to));
   const list = items.flatMap((i) => (i.openingLots?.length ? i.openingLots : [{ qty: i.openingQty, godown: i.godown }])
     .map((o) => ({ itemId: i.id, date: '', qty: o.qty, godown: o.godown || '', batch: o.batch || '', expiry: o.expiry || '', cost: 0, costQty: 0 })));
   const sorted = vouchers.filter((v) => (v.invoice || v.doc) && (!to || v.date <= to)).sort((a, b) => a.date.localeCompare(b.date));
@@ -212,7 +234,13 @@ export function movements(items, vouchers, to = '') {
     const made = effect === 'journal' && v.doc.extraCost ? v.doc.lines.filter((l) => l.dir === 'in') : [];
     const values = made.map((l) => l.qty * (l.rate || 0));
     const share = spread(values.some(Boolean) ? values : made.map((l) => l.qty), v.doc.extraCost || 0);
-    for (const l of v.doc.lines) {
+    const pending = v.type === 'Receipt Note' ? unbilled(v.doc.lines, invoiced.get(v.id) || []).remaining : null;
+    for (const [index, l] of v.doc.lines.entries()) {
+      if (pending) {
+        const qty = l.rate > 0 ? pending[index].qty : 0;
+        add(l, l.qty, Math.round(qty * (l.rate || 0)), qty);
+        continue;
+      }
       if (effect === 'count') {
         const book = list
           .filter((m) => m.itemId === l.itemId && (!l.godown || m.godown === l.godown) && (!l.batch || m.batch === l.batch))
@@ -223,7 +251,7 @@ export function movements(items, vouchers, to = '') {
       const sign = effect === 'journal' ? (l.dir === 'in' ? 1 : -1) : effect;
       if (!sign) continue;
       const more = share[made.indexOf(l)] ?? 0;
-      const costs = sign > 0 && (l.rate > 0 || l.value > 0 || more > 0) && (effect === 'journal' || (v.type === 'Receipt Note' && !invoiced.has(v.id)));
+      const costs = sign > 0 && (l.rate > 0 || l.value > 0 || more > 0) && effect === 'journal';
       // A manufacturing journal gives each item produced its exact share of the cost (`value`).
       add(l, sign * l.qty, costs ? (l.value ?? Math.round(l.qty * (l.rate || 0))) + more : 0, costs ? l.qty : 0);
     }

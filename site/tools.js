@@ -322,11 +322,19 @@ export function toolViews(ui) {
   }
 
   function audit() {
+    const load = async (before = '') => {
+      const company = state.companyId;
+      const page = await api('GET', `audit?before=${before}`);
+      if (company !== state.companyId || location.hash !== '#tools/audit') return;
+      log = { rows: [...(before ? log?.rows || [] : []), ...page.rows], next: page.next };
+      render();
+    };
     if (!log) {
-      api('GET', 'audit').then((d) => { log = d.rows; render(); }, (e) => toast(e.message, 'bad'));
+      run(null, () => load());
       return h('p', {}, 'Load ho raha hai…');
     }
-    return table([col('Samay'), col('User'), col('Kaam'), col('Details (before / after)')], log.map((r) => [new Date(r.at * 1000).toLocaleString('en-IN'), r.email, r.action, h('details', {}, h('summary', {}, 'Dekhein'), h('code', {}, r.detail))]));
+    return [table([col('Samay'), col('User'), col('Kaam'), col('Details (before / after)')], log.rows.map((r) => [new Date(r.at * 1000).toLocaleString('en-IN'), r.email, r.action, h('details', {}, h('summary', {}, 'Dekhein'), h('code', {}, r.detail))])),
+      log.next && h('button', { class: 'btn', onclick: e => run(e.target, () => load(log.next)) }, 'Older entries')];
   }
 
   function calculator() {

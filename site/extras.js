@@ -8,6 +8,7 @@ export function extraViews(ui, masters) {
 
   let cart = [];
   let mode = 'Cash';
+  const bankIds = ['', ''];
   const second = { mode: '', amount: '' };
   let receipt = null;
   let matched = null;
@@ -34,18 +35,26 @@ export function extraViews(ui, masters) {
   }
 
   function pos() {
+    const banks = state.ledgers.filter(l => l.group === 'Bank Accounts');
+    const account = (method, index) => method === 'Cash' ? state.ledgers.find(l => l.group === 'Cash-in-Hand') : banks.find(l => l.id === bankIds[index]);
+    const bankSelect = (method, index) => {
+      if (!method || method === 'Cash') return null;
+      if (!account(method, index)) bankIds[index] = banks[0]?.id || '';
+      return h('label', { class: 'field' }, `${method} bank`, h('select', { value: bankIds[index], onchange: e => { bankIds[index] = e.target.value; } },
+        banks.map(l => h('option', { value: l.id }, l.name))));
+    };
     const totals = computeInvoice(cart, false);
     const name = (id) => state.items.find((i) => i.id === id)?.name ?? '?';
     const change = h('p', { class: 'result' }, '');
     const save = button('Bill banayein', () => run(save, async () => {
       if (!cart.length) throw new Error('Pehle item jodein.');
-      const cash = state.ledgers.find((l) => l.group === (mode === 'Cash' ? 'Cash-in-Hand' : 'Bank Accounts'));
+      const cash = account(mode, 0);
       if (!cash) throw new Error(mode === 'Cash' ? 'Cash ledger banayein.' : 'Bank ledger banayein.');
       let payments;
       const part = second.mode ? toPaise(second.amount || '0') : 0;
       if (part === null || (second.mode && (part <= 0 || part >= totals.total))) throw new Error('Doosre payment ka amount bill se kam aur sahi daalein.');
       if (part) {
-        const other = state.ledgers.find((l) => l.group === (second.mode === 'Cash' ? 'Cash-in-Hand' : 'Bank Accounts'));
+        const other = account(second.mode, 1);
         if (!other) throw new Error(second.mode === 'Cash' ? 'Cash ledger banayein.' : 'Bank ledger banayein.');
         payments = [{ mode, ledgerId: cash.id, amount: totals.total - part }, { mode: second.mode, ledgerId: other.id, amount: part }];
       }
@@ -68,9 +77,11 @@ export function extraViews(ui, masters) {
       h('p', { class: 'result' }, `Total: ${rupees(totals.total)}`),
       field('Cash mila', { inputmode: 'decimal', oninput: (e) => { const paid = toPaise(e.target.value || '0'); change.textContent = paid >= totals.total && totals.total ? `Wapas dein: ${rupees(paid - totals.total)}` : ''; } }),
       change,
-      h('label', { class: 'field' }, h('span', {}, 'Payment'), h('select', { value: mode, onchange: (e) => (mode = e.target.value) }, ['Cash', 'Card', 'UPI'].map((m) => h('option', { value: m }, m)))),
+      h('label', { class: 'field' }, h('span', {}, 'Payment'), h('select', { value: mode, onchange: (e) => { mode = e.target.value; render(); } }, ['Cash', 'Card', 'UPI'].map((m) => h('option', { value: m }, m)))),
+      bankSelect(mode, 0),
       h('div', { class: 'row' },
-        h('label', { class: 'field' }, h('span', {}, 'Doosra payment (chahein to)'), h('select', { value: second.mode, onchange: (e) => (second.mode = e.target.value) }, ['', 'Cash', 'Card', 'UPI'].map((m) => h('option', { value: m }, m || '—')))),
+        h('label', { class: 'field' }, h('span', {}, 'Doosra payment (chahein to)'), h('select', { value: second.mode, onchange: (e) => { second.mode = e.target.value; render(); } }, ['', 'Cash', 'Card', 'UPI'].map((m) => h('option', { value: m }, m || '—')))),
+      bankSelect(second.mode, 1),
         field('Doosre se kitna', { inputmode: 'decimal', value: second.amount, oninput: (e) => (second.amount = e.target.value) })),
       save,
       receipt && h('article', { class: 'card invoice receipt' }, h('strong', {}, state.company), h('div', { class: 'small' }, showDate(today())),

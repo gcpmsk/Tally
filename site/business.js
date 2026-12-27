@@ -2,7 +2,7 @@
  * Items, GST invoices, stock / GST / outstanding reports and settings.
  * UI helpers come from app.js; all user text goes into the page through h().
  */
-import { INVOICE_KINDS, computeInvoice, formatMoney, gstSummary, numberOf, outstanding, priceFor, stateCodeOf, stockSummary, toPaise, DOC_TYPES, VOUCHER_TYPES } from './books.js';
+import { trackedLines, unbilled, INVOICE_KINDS, computeInvoice, formatMoney, gstSummary, numberOf, outstanding, priceFor, stateCodeOf, stockSummary, toPaise, DOC_TYPES, VOUCHER_TYPES } from './books.js';
 import { language, setLanguage } from './lang.js';
 import qrcode from './qrcode.js';
 
@@ -458,12 +458,13 @@ export function businessViews(ui) {
     const kind = Object.hasOwn(INVOICE_KINDS, value) ? value : 'sales';
     if (mode === 'note') {
       const note = state.vouchers.find(v => v.id === value && ['Delivery Note', 'Receipt Note'].includes(v.type));
-      if (!note || state.vouchers.some(v => v.invoice?.tracking === value)) return [h('p', {}, 'Note missing or already invoiced.')];
+      const pending = note && unbilled(note.doc.lines, trackedLines(state.vouchers).get(value) || []).remaining.filter(l => l.qty);
+      if (!pending?.length) return [h('p', {}, 'Note missing or already invoiced.')];
       if (draft?.tracking !== value || draft.id) {
         const partyId = note.doc.partyId;
         draft = { ...freshInvoice(note.type === 'Delivery Note' ? 'sales' : 'purchase'), partyId,
           interstate: isInterstate(state.ledgers.find(l => l.id === partyId)), ref: note.doc.ref, tracking: value,
-          lines: note.doc.lines.map(l => {
+          lines: pending.map(l => {
             const item = state.items.find(i => i.id === l.itemId);
             return { ...blankLine(), ...l, qty: String(l.qty), rate: plain(l.rate), gst: item?.gst || 0, cessRate: item?.cessRate || '' };
           }) };

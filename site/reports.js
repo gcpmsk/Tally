@@ -1,5 +1,5 @@
 /** "Display More Reports": books, inventory, statutory, payroll and exception reports. */
-import { DOC_TYPES, GROUPS, balances, formatDrCr, formatMoney, movements, numberOf, outstanding, profitAndLoss, stockSummary, amountInWords } from './books.js';
+import { trackedLines, unbilled, DOC_TYPES, GROUPS, balances, formatDrCr, formatMoney, movements, numberOf, outstanding, profitAndLoss, stockSummary, amountInWords } from './books.js';
 import { addedReports } from './more.js';
 import { pendingOrders } from './more-logic.js';
 import { advancedReports } from './advanced.js';
@@ -261,9 +261,9 @@ export function moreReports(ui, masters) {
     orders(type).filter(o => o.pending).map((o) => [showDate(o.v.date), h('a', { href: `#doc/edit/${o.v.id}` }, `#${numberOf(o.v)}`), o.ref, itemName(o.itemId), o.ordered, o.used, o.pending, h('a', { href: `#doc/fulfil/${o.v.id}` }, type === 'Sales Order' ? 'Delivery Note' : 'Receipt Note')]));
 
   function pendingNotes() {
-    const billed = new Set(state.vouchers.map(v => v.invoice?.tracking));
+    const billed = trackedLines(state.vouchers);
     return grid('pending-notes', ['Date', 'Challan', 'Party', 'Order', 'Action'], state.vouchers
-      .filter(v => ['Delivery Note', 'Receipt Note'].includes(v.type) && !billed.has(v.id))
+      .filter(v => ['Delivery Note', 'Receipt Note'].includes(v.type) && unbilled(v.doc.lines, billed.get(v.id) || []).remaining.some(l => l.qty))
       .map(v => [showDate(v.date), link(v), ledger(v.doc.partyId)?.name, v.doc.ref,
         h('a', { href: `#invoice/note/${v.id}` }, v.type === 'Delivery Note' ? 'Sales invoice' : 'Purchase invoice')]));
   }

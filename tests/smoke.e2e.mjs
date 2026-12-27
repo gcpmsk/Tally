@@ -15,7 +15,7 @@ const YELLOW = 'rgb(251, 192, 45)';
 const problems = [];
 
 const browser = await chromium.launch();
-const page = await (await browser.newContext({ viewport: { width: 1366, height: 768 } })).newPage();
+const page = await (await browser.newContext({ viewport: { width: 1366, height: 768 }, acceptDownloads: true })).newPage();
 page.on('console', (m) => m.type() === 'error' && problems.push(`console: ${m.text()}`));
 page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
 page.on('response', (r) => r.url().includes('/api/') && r.status() >= 400 && problems.push(`api ${r.status()} ${r.request().method()} ${r.url()}`));
@@ -231,7 +231,7 @@ try {
     await shot('desktop-trial-balance');
     await go('#reports/bs');
     assert.equal(await page.locator('#difference').innerText(), 'Difference: ₹ 0.00');
-    assert.equal((await pageText()).split('Total: ₹ 10,896.00').length, 3, 'both sides total 10,896.00');
+    assert.equal((await page.locator('.tsheet tr.total').innerText()).split('10,896.00').length, 3, 'both sides total 10,896.00');
     await go('#reports/stock');
     assert.ok((await pageText()).includes('4,480.00'), 'closing stock 4,480.00'); // 80 Kg × 50 + 4 boxes × 120
     await go('#daybook');
@@ -264,7 +264,7 @@ try {
   await step('every screen and top menu opens without an error', async () => {
     for (const hash of ['#create', '#alter', '#alter/group', '#alter/item', '#alter/unit', '#chart', '#chart/stock', '#company', '#settings/features', '#settings/config', '#settings/users', '#masters',
       '#masters/unit', '#masters/bom', '#masters/group', '#masters/godown', '#ledgers', '#items', '#daybook', '#reports/pl', '#reports/gst', '#reports/outstanding', '#more', '#more/dashboard', '#more/ratios',
-      '#more/groups', '#more/bills', '#more/stockgroups', '#tools', '#tools/data', '#tools/company', '#tools/banking', '#extra', '#payroll', '#invoice/new/purchase', '#doc/new/0']) {
+      '#more/groups', '#more/bills', '#more/godown', '#more/batch', '#more/mfg', '#more/cashbank', '#more/cashflow', '#group/Current%20Assets', '#group/Capital%20Account/bs', '#more/stockgroups', '#tools', '#tools/data', '#tools/company', '#tools/banking', '#extra', '#payroll', '#invoice/new/purchase', '#doc/new/0']) {
       await go(hash);
       await page.waitForFunction(() => document.querySelector('.page')?.childElementCount > 0);
       assert.deepEqual(problems, [], `screen ${hash}`);
@@ -331,6 +331,161 @@ try {
     await page.setViewportSize({ width: 1366, height: 768 });
   });
 
+  await step('Phase 3: Balance Sheet layout, Alt+F1, drill-down to the voucher and Esc back with filters kept', async () => {
+    await page.evaluate(async () => {
+      await fetch('/api/masters', { method: 'POST', headers: { 'content-type': 'application/json', 'x-company': localStorage.getItem('company') ?? '' }, body: JSON.stringify({ kind: 'printsetup', name: 'Print', data: { bank: 'Smoke Test Traders\nA/c 1234567890 · IFSC HDFC0000123', upi: 'smoke@upi', terms: 'Payment within 30 days.' } }) });
+    });
+    await page.reload();
+    await page.waitForSelector('.topbar');
+    await go('#reports/bs');
+    const heads = await texts('.tsheet thead th');
+    assert.deepEqual([heads[0], heads[3]], ['Liabilities', 'Assets'], 'liabilities on the left, assets on the right');
+    let sheet = await pageText();
+    for (const label of ['Capital Account', 'Current Liabilities', 'Current Assets', 'Profit & Loss A/c', 'Opening Balance', 'Current Period']) assert.ok(sheet.includes(label), label);
+    assert.equal(await page.locator('#difference').innerText(), 'Difference: ₹ 0.00');
+    const totals = (await page.locator('.tsheet tr.total').innerText()).split(/\s+/).filter((t) => /\d/.test(t));
+    assert.equal(totals.length, 2);
+    assert.equal(totals[0], totals[1], 'both sides have the same total');
+    assert.ok(!sheet.includes('Sharma Traders'), 'condensed hides ledgers');
+    await key('Alt+F1');
+    await page.waitForFunction(() => document.querySelector('.page').innerText.includes('Sharma Traders'));
+    await shot('desktop-balance-sheet');
+    await key('Alt+F1');
+    await page.waitForFunction(() => !document.querySelector('.page').innerText.includes('Sharma Traders'));
+    await key('Alt+F1'); // leave it detailed: Esc must bring this back
+
+    await page.locator('.tsheet a', { hasText: /^Current Assets$/ }).focus();
+    await key('Enter');
+    await atHash('#group/Current%20Assets/bs');
+    await page.waitForFunction(() => document.querySelector('.page h2')?.textContent === 'Group Summary — Current Assets'); // the new screen, not the one being left
+    await page.locator('.page td a', { hasText: /^Sundry Debtors$/ }).focus();
+    await key('Enter');
+    await atHash('#group/Sundry%20Debtors/bs');
+    await page.waitForFunction(() => document.querySelector('.page h2')?.textContent === 'Group Summary — Sundry Debtors'); // the new screen, not the one being left
+    await page.locator('.page td a', { hasText: /^Sharma Traders$/ }).focus();
+    await key('Enter');
+    await page.waitForFunction(() => document.querySelector('.page h2')?.textContent.startsWith('Ledger Vouchers')); // the screen, not just the address
+    const ledgerHash = await page.evaluate(() => location.hash);
+    const ledger = await pageText();
+    assert.ok(ledger.includes('Opening Balance: ₹ 5,000.00 Dr · Closing Balance: ₹ 5,000.00 Dr'), 'opening and closing balance');
+    assert.ok((await texts('.page thead th')).includes('Balance'), 'running balance column');
+    await page.locator('a[data-voucher]', { hasText: 'Receipt' }).first().focus();
+    await key('Enter');
+    await page.waitForFunction(() => document.querySelector('.page h2')?.textContent.startsWith('Accounting Voucher Alteration — Receipt')); // the original voucher, open for editing
+    assert.equal(await page.locator('input.amount').first().inputValue(), '1416.00');
+    await key('Escape');
+    await atHash(ledgerHash);
+    await key('Escape');
+    await atHash('#group/Sundry%20Debtors/bs');
+    await key('Escape');
+    await atHash('#group/Current%20Assets/bs');
+    await key('Escape');
+    await atHash('#reports/bs');
+    await page.waitForFunction(() => document.querySelector('.tsheet')?.innerText.includes('Sharma Traders')); // Esc keeps the Detailed view
+    await key('Alt+F1');
+  });
+
+  await step('Phase 3: Trial Balance group / ledger-wise, P&L trading account, books and registers', async () => {
+    await go('#reports/trial');
+    for (const h of ['Opening Balance', 'Debit', 'Credit', 'Closing Dr', 'Closing Cr']) assert.ok((await texts('.page thead th')).includes(h), h);
+    assert.equal(await page.locator('#difference').innerText(), 'Difference: ₹ 0.00');
+    await page.locator('.page button.tab', { hasText: 'Ledger-wise' }).click();
+    assert.ok((await pageText()).includes('Gupta Steel Suppliers'));
+    assert.equal(await page.locator('#difference').innerText(), 'Difference: ₹ 0.00');
+    await page.locator('.page button.tab', { hasText: 'Group-wise' }).click();
+    await shot('desktop-trial-balance-p3');
+    await go('#reports/pl');
+    const pl = await pageText();
+    for (const label of ['Opening Stock', 'Closing Stock', 'Sales Accounts', 'Gross Profit c/o', 'Gross Profit b/f', 'Net Profit']) assert.ok(pl.includes(label), label);
+    await shot('desktop-profit-loss');
+    await go('#daybook');
+    await page.locator('.page select').selectOption('Receipt');
+    assert.equal(await page.locator('.page tbody tr').count(), 1, 'Day Book filtered by voucher type');
+    await page.locator('.page select').selectOption('');
+    for (const [hash, word] of [['#more/cashbank', 'Cash'], ['#more/sales', 'Sharma Traders'], ['#more/purchase', 'Purchase Register'], ['#more/journal', 'Journal Register'], ['#more/cashflow', 'Cash Inflow'], ['#more/fundsflow', 'Working Capital'], ['#more/ratios', 'Current Ratio']]) {
+      await go(hash);
+      assert.ok((await pageText()).includes(word), `${hash}: ${word}`);
+    }
+  });
+
+  const download = async (click, name) => {
+    const [file] = await Promise.all([page.waitForEvent('download'), click()]);
+    const path = await file.path();
+    const bytes = (await import('node:fs')).readFileSync(path);
+    if (SHOTS) await file.saveAs(`${SHOTS}/${name}-${file.suggestedFilename()}`);
+    return { name: file.suggestedFilename(), bytes };
+  };
+
+  await step('Phase 3: outstandings with bill-wise ageing, WhatsApp and PDF reminder', async () => {
+    await go('#reports/outstanding');
+    for (const h of ['0-30 days', '30-60 days', '60-90 days', '> 90 days']) assert.ok((await texts('.page thead th')).includes(h), h);
+    const row = page.locator('.page tbody tr', { hasText: 'Sharma Traders' });
+    assert.ok((await row.innerText()).includes('5,000.00'));
+    const wa = await row.locator('a', { hasText: 'WhatsApp' }).getAttribute('href');
+    assert.ok(wa.startsWith('https://wa.me/919876543210?text=') && decodeURIComponent(wa).includes('Payment reminder — Sharma Traders'), wa);
+    await key('Alt+F1');
+    await page.waitForFunction(() => document.querySelector('.page').innerText.includes('Opening Balance'));
+    await shot('desktop-outstandings');
+    await key('Alt+F1');
+    const pdf = await download(() => row.locator('button', { hasText: 'PDF' }).click(), 'reminder');
+    assert.ok(pdf.name.startsWith('Reminder-Sharma_Traders') && pdf.bytes.subarray(0, 5).toString() === '%PDF-', pdf.name);
+    await page.locator('.page button.tab', { hasText: 'Payables' }).click();
+    assert.ok((await pageText()).includes('Gupta Steel Suppliers'));
+    await page.locator('.page button.tab', { hasText: 'Receivables' }).click();
+  });
+
+  await step('Phase 3: stock item vouchers, godown / batch / manufacturing summary', async () => {
+    await go('#reports/stock');
+    await page.locator('.page td a', { hasText: /^Steel Box$/ }).click();
+    await page.waitForFunction(() => document.querySelector('.page h2')?.textContent.startsWith('Stock Item Vouchers')); // the screen, not just the address
+    const item = await pageText();
+    for (const t of ['Stock Item Vouchers — Steel Box', 'Opening Balance', 'Manufacturing', '10 Nos', '6 Nos', 'Closing: 4 Nos']) assert.ok(item.includes(t), t);
+    await page.locator('.page td a', { hasText: 'Sales' }).click();
+    await page.waitForFunction(() => document.querySelector('.page')?.innerText.includes('TAX INVOICE'));
+    await key('Escape');
+    await page.waitForFunction(() => document.querySelector('.page h2')?.textContent.startsWith('Stock Item Vouchers'));
+    for (const [hash, word] of [['#more/godown', 'Main Location'], ['#more/batch', 'Batch'], ['#more/mfg', 'Steel Box']]) {
+      await go(hash);
+      assert.ok((await pageText()).includes(word), `${hash}: ${word}`);
+    }
+    assert.ok((await pageText()).includes('1,200.00'), 'manufacturing cost 1,200.00');
+  });
+
+  await step('Phase 3: GSTR-1 (B2B, B2C, CDNR, HSN), GSTR-2, GSTR-3B with JSON / CSV', async () => {
+    await go('#reports/gst');
+    const g1 = await pageText();
+    for (const t of ['B2B — registered parties', 'B2C (Small)', 'CDNR', 'HSN summary', '07ABCDE1234F1Z5', '7310', '1,200.00']) assert.ok(g1.includes(t), t);
+    await shot('desktop-gstr1');
+    const json = await download(() => page.locator('.page button', { hasText: /^JSON$/ }).click(), 'gstr1');
+    const data = JSON.parse(json.bytes.toString());
+    assert.equal(data.b2b[0].ctin, '07ABCDE1234F1Z5');
+    assert.deepEqual(data.b2b[0].inv[0].itms[0].itm_det, { rt: 18, txval: 1200, iamt: 0, camt: 108, samt: 108, csamt: 0 });
+    assert.equal(data.hsn.data[0].hsn_sc, '7310');
+    const csv = await download(() => page.locator('.page button', { hasText: 'Excel (CSV)' }).first().click(), 'gstr1');
+    assert.ok(csv.bytes.toString().includes('B2B'));
+    await page.locator('.page button.tab', { hasText: 'GSTR-2' }).click();
+    assert.ok((await pageText()).includes('B2BUR'));
+    await page.locator('.page button.tab', { hasText: 'GSTR-3B' }).click();
+    const b = await pageText();
+    assert.ok(b.includes('3.1(a) Outward taxable supplies') && b.includes('GST dena hai: ₹ 216.00'), 'GSTR-3B tax payable 216.00');
+    await page.locator('.page button.tab', { hasText: 'GSTR-1' }).click();
+  });
+
+  await step('Phase 3: A4 PDFs — tax invoice, receipt voucher (Alt+P), ledger statement', async () => {
+    const isPdf = (f) => f.bytes.subarray(0, 5).toString() === '%PDF-' && f.bytes.length > 20_000 && f.bytes.toString('latin1').includes('/MediaBox [0 0 595 842]');
+    const b = await page.evaluate(async () => (await fetch('/api/books', { headers: { 'x-company': localStorage.getItem('company') ?? '' } })).json());
+    await go(`#voucher/${b.vouchers.find((v) => v.type === 'Sales').id}`);
+    const inv = await download(() => page.locator('.page button', { hasText: 'Invoice PDF (A4)' }).click(), 'invoice');
+    assert.ok(inv.name.startsWith('Sales-') && isPdf(inv), inv.name);
+    await go(`#voucher/${b.vouchers.find((v) => v.type === 'Receipt').id}`);
+    const rec = await download(() => key('Alt+p'), 'receipt');
+    assert.ok(rec.name.startsWith('Receipt-') && isPdf(rec), rec.name);
+    await go(`#ledger/${b.ledgers.find((l) => l.name === 'Sharma Traders').id}`);
+    const led = await download(() => page.locator('#ledger-pdf').click(), 'ledger');
+    assert.ok(led.name.startsWith('Ledger-Sharma_Traders') && isPdf(led), led.name);
+    await go('#home');
+  });
+
   await step('clean up: every test entry removed', async () => {
     const left = await page.evaluate(async () => {
       const call = async (method, path, body) => {
@@ -359,6 +514,7 @@ try {
 } catch (err) {
   await shot('failure').catch(() => {});
   console.error(`\nFAILED: ${err.message}`);
+  console.error(err.stack.split('\n').filter((l) => l.includes('smoke.e2e')).join('\n'));
   if (problems.length) console.error(problems.join('\n'));
   process.exitCode = 1;
 } finally {

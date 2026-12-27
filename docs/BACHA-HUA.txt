@@ -167,3 +167,38 @@ E) TALLY SILVER / GOLD
 ----------------------
 Silver = ek user. Gold = LAN par kai user. Is app me kai user browser se login
 kar sakte hain. Bahut saare user ek saath, is par load test nahi hua.
+
+PHASE 3 (27-12-2026): DRILL-DOWN REPORTS, GST REPORTS, A4 PDF
+=============================================================
+R1) IS PHASE ME BANA
+- Balance Sheet: Liabilities baayein, Assets daayein, group ke hisaab se; Profit & Loss A/c
+  me Opening Balance + Current Period seedha P&L se; Alt+F1 Detailed / Condensed
+- Profit & Loss A/c: upar Trading A/c (Opening Stock, Purchase, Direct Expenses / Sales,
+  Closing Stock, Gross Profit c/o), neeche P&L (Gross Profit b/f, Indirect, Net Profit)
+- Trial Balance: Group-wise aur Ledger-wise; Opening, Debit, Credit, Closing Dr, Closing Cr
+- Drill-down: kisi bhi group / ledger / item par Enter ya tap → Group Summary → Ledger
+  Vouchers → asli voucher (edit ke liye). Esc ek-ek screen wapas; tarikh aur
+  Detailed / Condensed wahi rehte hain
+- Ledger Vouchers: Opening Balance, har line ka running Balance, Closing Balance
+- Outstandings: Receivables / Payables, bill-wise ageing 0-30, 30-60, 60-90, >90 din;
+  har party par WhatsApp (message taiyar) aur PDF reminder
+- Stock Summary se Stock Item Vouchers (Inwards, Outwards, Closing qty); Godown Summary,
+  Batch Summary, Manufacturing Summary (Display More Reports → Inventory Books)
+- GST Reports: GSTR-1 (B2B, B2C Large, B2C Small, CDNR, HSN), GSTR-2 / Purchase Register,
+  GSTR-3B; har hisse ka CSV, GSTR-1 / 2 / 3B ka JSON. Accounting invoice bhi ginti me
+- A4 PDF: Tax Invoice (company + party GSTIN, HSN tax table, amount in words, bank details,
+  UPI "Scan to pay" QR), Payment / Receipt / Journal / stock voucher, Ledger Statement.
+  P: Print / Alt+P khule voucher ya ledger ka PDF banata hai; baaki screen browser print
+- UPI ID: Configuration (F12) → Print setting me daalein, tabhi QR chhapta hai
+
+R2) DHYAN DEIN
+- PDF tasveer (image) wali hoti hai: text select / search nahi hota
+- GST JSON portal par upload karke test NAHI hua; bharne se pehle CA se milaayein.
+  GSTR-2 ka JSON sirf working hai (portal par GSTR-2 file nahi hota)
+- B2C Large ki seema ₹1,00,000 rakhi hai; CDNUR (unregistered ko credit note) alag nahi,
+  B2C Small me ghat kar aata hai
+- Ageing bill ki tarikh se hai; bina bill ki rakam sabse purane bill se ghatai jaati hai
+- Cash Flow / Funds Flow / Ratio Analysis pehle jaise hi hain (Tally jaisa layout nahi)
+- WhatsApp sirf message taiyar karke kholta hai, PDF apne aap attach nahi hoti
+- Test: local server par headless Chromium. Asli printer, phone ka share sheet aur live
+  Cloudflare D1 par test nahi hua

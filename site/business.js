@@ -5,7 +5,6 @@
 import { INVOICE_KINDS, computeInvoice, formatMoney, gstSummary, numberOf, outstanding, priceFor, stateCodeOf, stockSummary, toPaise, DOC_TYPES, VOUCHER_TYPES } from './books.js';
 import { language, setLanguage } from './lang.js';
 import qrcode from './qrcode.js';
-import { drawInvoice, jpegPdf, sharePdf } from './pdf.js';
 
 /** Screens the owner can hide from a user. */
 const SCREENS = [['reports/bs', 'Balance Sheet'], ['reports/pl', 'Profit & Loss'], ['reports/trial', 'Trial Balance'], ['reports/stock', 'Stock Summary'], ['reports/gst', 'GST Reports'], ['reports/outstanding', 'Outstandings'],
@@ -31,7 +30,7 @@ export function businessViews(ui) {
     const digits = String(info.whatsapp || info.phone || '').replace(/\D/g, '').replace(/^0+/, '');
     const phone = digits.length === 10 ? `91${digits}` : digits;
     return [
-      h('button', { class: 'btn small', onclick: () => pdfShare(v) }, 'PDF bhejein'),
+      h('button', { class: 'btn small', onclick: () => pdfShare(v) }, 'Invoice PDF (A4)'),
       h('a', { class: 'btn small', href: `https://wa.me/${phone}?text=${body}`, target: '_blank', rel: 'noopener' }, 'WhatsApp'),
       h('a', { class: 'btn small', href: `mailto:${encodeURIComponent(info.email ?? '')}?subject=${encodeURIComponent(label)}&body=${body}` }, 'Email'),
     ];
@@ -51,33 +50,11 @@ export function businessViews(ui) {
       return null; // longer than a QR can hold
     }
   }
-  const picture = (src) => new Promise((done) => {
-    if (!src) return done(null);
-    const image = new Image();
-    image.onload = () => done(image);
-    image.onerror = () => done(null);
-    image.src = src;
-  });
   /** Extra charge rows: before tax when they carry GST, else after it. */
   const extraRows = (inv, taxed) => (inv.extras ?? []).filter((x) => Boolean(x.taxed) === taxed).map((x) => [x.name, x.amount]);
   const lineQty = (l) => `${l.qty} ${l.unit}${l.billed === undefined ? '' : ` (bill ${l.billed})`}`;
 
-  async function pdfShare(v) {
-    const setup = printSetup();
-    const [logo, sign, qr] = await Promise.all([setup.logo, setup.sign, signedQr(v)].map(picture));
-    const inv = v.invoice;
-    const p = state.profile;
-    const taxes = [['CGST', inv.cgst], ['SGST', inv.sgst], ['IGST', inv.igst], ['Cess', inv.cess]].filter(([, n]) => n);
-    const pages = drawInvoice({
-      head: [inv.composition ? 'BILL OF SUPPLY' : INVOICE_KINDS[inv.kind].label.toUpperCase(), state.company, p.address, p.gstin && `GSTIN: ${p.gstin}`, `No. ${numberOf(v)} · ${showDate(v.date)} ${inv.ref || ''}`].filter(Boolean),
-      party: [inv.party.name, inv.party.address, inv.party.gstin && `GSTIN: ${inv.party.gstin}`].filter(Boolean),
-      rows: inv.lines.map((l) => [l.name, l.hsn, lineQty(l), formatMoney(l.rate), `${l.gst}%`, formatMoney(l.taxable - (l.addl || 0))]),
-      logo, sign, qr, signer: `For ${state.company} — Authorised Signatory`,
-      totals: [...extraRows(inv, true), ['Taxable', inv.taxable], ...taxes, ...extraRows(inv, false), ['Round off / other', inv.roundOff], ['TOTAL', inv.total]].filter(([, n]) => n).map(([label, n]) => [label, rupees(n)]),
-      notes: [ui.amountInWords(inv.total), inv.reverse && 'Reverse charge: tax is payable by the recipient and is not in the total.', inv.composition && 'Composition taxable person, not eligible to collect tax on supplies.', ...(setup.bank || '').split('\n'), ...(setup.terms || '').split('\n')].filter(Boolean),
-    });
-    sharePdf(`${v.type}-${numberOf(v).replace(/[^\w-]/g, '_')}.pdf`.replaceAll(' ', '-'), jpegPdf(pages), toast);
-  }
+  const pdfShare = (v) => ui.voucherPdf(v);
 
   function download(name, content, type) {
     const link = h('a', { href: URL.createObjectURL(new Blob([content], { type })), download: name });
@@ -711,13 +688,13 @@ export function businessViews(ui) {
     const file = (label, name) => [h('label', { class: 'field' }, h('span', {}, `${label}${data[name] ? ' (laga hua hai)' : ''}`), h('input', { type: 'file', name, accept: 'image/png,image/jpeg' })),
       data[name] && h('label', { class: 'check' }, h('input', { type: 'checkbox', name: `no-${name}` }), `${label} hatayein`)];
     return apiForm({ class: 'card' }, 'Print setting save karein', async (v) => {
-      const next = { terms: v.terms, bank: v.bank, format: v.format };
+      const next = { terms: v.terms, bank: v.bank, format: v.format, upi: String(v.upi ?? '').trim().slice(0, 80) };
       for (const key of ['logo', 'sign']) next[key] = v[key]?.size ? await smallPicture(v[key]) : v[`no-${key}`] ? '' : data[key] ?? '';
       await api(saved ? 'PUT' : 'POST', saved ? `masters/${saved.id}` : 'masters', { kind: 'printsetup', name: 'Print', data: next });
       await loadBooks();
       toast('Print setting save ho gayi.');
       render();
-    }, file('Logo', 'logo'), file('Signature', 'sign'), area('Bank details', 'bank'), area('Terms & conditions', 'terms'),
+    }, file('Logo', 'logo'), file('Signature', 'sign'), area('Bank details (A/c name, A/c no., IFSC, branch)', 'bank'), field('UPI ID (PDF par "Scan to pay" QR)', { name: 'upi', maxlength: 80, placeholder: 'naam@bank', value: data.upi ?? '' }), area('Terms & conditions', 'terms'),
       selectField('Format', { name: 'format', value: data.format ?? 'normal' }, [option('normal', 'Normal'), option('compact', 'Chhota (kam jagah)')]));
   }
 

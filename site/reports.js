@@ -346,8 +346,9 @@ export function moreReports(ui, masters) {
       ['bills', 'Bill-wise Outstanding', bills], ['interest', 'Interest Calculation', interest], ['reminders', 'Reminder / Confirmation Letters', reminders],
     ]],
     ['Inventory Books', [
-      ['godown', 'Godown Summary', (p) => byKey(p, (m) => m.godown || 'Main Location', ['Godown', 'Item', 'Qty'], 'godown')],
-      ['batch', 'Batch & Expiry', (p) => byKey(p, (m) => (m.batch ? `${m.batch}` : null), ['Batch', 'Item', 'Qty'], 'batch')],
+      ['godown', 'Godown Summary', (p) => ui.p3.godown(p)],
+      ['batch', 'Batch Summary', (p) => ui.p3.batch(p)],
+      ['mfg', 'Manufacturing Summary', (p) => ui.p3.manufacturing(p)],
       ['expiry', 'Expiry List', (p) => grid('expiry', ['Expiry', 'Item', 'Batch', 'Status'], lots(p).filter((m) => m.expiry && m.qty > 0).sort((a, b) => a.expiry.localeCompare(b.expiry)).map((m) => [showDate(m.expiry), itemName(m.itemId), m.batch, m.expiry < today() ? 'Expired' : `${days(today(), m.expiry)} din baaki`]))],
       ['stockgroups', 'Stock Group Summary', stockGroups], ['movement', 'Movement Analysis', movement], ['ageing', 'Stock Ageing', ageing],
       ['reorder', 'Reorder Status', reorder],

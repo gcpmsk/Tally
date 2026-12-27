@@ -17,7 +17,7 @@ const weekday = (iso) => DAYS[new Date(`${iso}T00:00:00Z`).getUTCDay()];
 
 const TITLES = { home: 'Gateway of Bahi Khata', voucher: 'Accounting Voucher', invoice: 'Item Invoice', doc: 'Inventory Voucher', daybook: 'Day Book', ledgers: 'Ledgers', ledger: 'Ledger Vouchers', reports: 'Reports',
   items: 'Stock Items', settings: 'Company Features / Configuration', masters: 'Masters', payroll: 'Payroll Voucher', more: 'Display More Reports', tools: 'Utilities', extra: 'POS & Extra Tools',
-  create: 'Master Creation', alter: 'Master Alteration', chart: 'Chart of Accounts', company: 'Select Company' };
+  group: 'Group Summary', stockitem: 'Stock Item Vouchers', create: 'Master Creation', alter: 'Master Alteration', chart: 'Chart of Accounts', company: 'Select Company' };
 
 /**
  * The keyboard-first frame, laid out like TallyPrime: top menu, Gateway,
@@ -102,7 +102,7 @@ export function classicShell(app) {
 
   /* ── top menu ──────────────────────────────────────────── */
 
-  const print = () => window.print();
+  const print = () => app.print();
   const rows = (list) => list.filter((r) => r && (!r[3] || owner())).map(([label, action, hint]) => [label, typeof action === 'string' ? go(action) : action, hint]);
 
   function goTo() {
@@ -110,7 +110,7 @@ export function classicShell(app) {
     pickList('Go To', rows([
       ['Gateway'],
       ...commands().map(([, label, action]) => [label, action]),
-      ['Trial Balance', '#reports/trial'], ['GST Reports', '#reports/gst'], ['Outstandings', '#reports/outstanding'], ['Ledgers', '#ledgers'], ['Stock Items', '#items'],
+      ['Trial Balance', '#reports/trial'], ['GST Reports (GSTR-1 / 2 / 3B)', '#reports/gst'], ['Outstandings (Bill-wise Ageing)', '#reports/outstanding'], ['Day Book', '#daybook'], ['Cash / Bank Book', '#more/cashbank'], ['Sales Register', '#more/sales'], ['Purchase Register', '#more/purchase'], ['Journal Register', '#more/journal'], ['Cash Flow', '#more/cashflow'], ['Funds Flow', '#more/fundsflow'], ['Godown Summary', '#more/godown'], ['Batch Summary', '#more/batch'], ['Manufacturing Summary', '#more/mfg'], ['Ledgers', '#ledgers'], ['Stock Items', '#items'],
       ['Select Company', '#company'], ['Company Features (F11)', '#settings/features'], ['Configuration (F12)', '#settings/config'], ['Utilities', '#tools'], ['POS & Extra Tools', '#extra'],
       ['Ledgers'],
       ...state.ledgers.map((l) => [l.name, `#ledger/${l.id}`, 'Ledger Vouchers']),
@@ -153,7 +153,7 @@ export function classicShell(app) {
     ['Z', 'Exchange', () => rows([['e-Invoice', '#tools/einvoice'], ['e-Way Bill', '#tools/eway'], ['GSTR-1 File', '#tools/gstr1'], ['GSTR-2A / 2B Reconciliation', '#extra/gstr2b'], ['Bank Statement Match', '#tools/banking']])],
     ['G', 'Go To', goTo],
     ['O', 'Import', () => rows([['Masters & Transactions (Tally XML)', '#tools/data', '', true], ['Excel (CSV): Ledgers, Items, Budgets', '#tools/data'], ['Backup (JSON)', '#tools/data', '', true]])],
-    ['E', 'Export', () => rows([['Current screen (Print / PDF)', print, 'Alt+P'], ['Tally XML / Backup (JSON)', '#tools/data'], ['Excel (CSV) — report ke upar ka button', () => {}]])],
+    ['E', 'Export', () => rows([['Current screen (voucher / ledger: A4 PDF)', print, 'Alt+P'], ['Tally XML / Backup (JSON)', '#tools/data'], ['Excel (CSV) — report ke upar ka button', () => {}]])],
     ['M', 'E-Mail', () => rows([['E-Mail current screen', () => share('mail')], ['WhatsApp current screen', () => share('whatsapp')], navigator.share && ['Share…', () => share('share')]])],
     ['P', 'Print', print],
     ['F1', 'Help', help],

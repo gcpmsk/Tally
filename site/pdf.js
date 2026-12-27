@@ -1,4 +1,4 @@
-/** Invoice PDF made in the browser. Text is drawn on a canvas, so Hindi names work too. */
+/** A4 PDFs (tax invoice, vouchers, ledger statement, reminders) made in the browser. Text is drawn on a canvas, so Hindi names work too. */
 
 /** One JPEG per A4 page wrapped into a PDF file. */
 export function jpegPdf(pages) {
@@ -37,19 +37,33 @@ export function jpegPdf(pages) {
 
 const W = 1240;
 const H = 1754;
+const M = 70;
+const CW = W - 2 * M;
 
-/** { head: [], party: [], rows: [[item, hsn, qty, rate, gst, amount]], totals: [[label, value]], notes: [] } */
-export function drawInvoice({ head, party, rows, totals, notes, logo, sign, qr, signer = '' }) {
+/**
+ * An A4 document drawn block by block (150 dpi). Blocks:
+ *   { title, sub }                                   centred heading
+ *   { columns: [{ lines, w, image, imageSize }] }    boxes side by side; a line is text or { text, bold, size }
+ *   { table: { cols: [{ label, w, align }], rows, foot, size } }   ruled table; the header repeats on a new page;
+ *                                                    a cell is text or { text, bold, align }
+ *   { lines: [...] }                                 paragraphs      { sign: { left, right, image } }      { gap }
+ * Widths (`w`) are shares of the page width. Long text wraps.
+ */
+export function drawSheet(blocks, { footer = '' } = {}) {
   const pages = [];
   let canvas;
   let ctx;
   let y;
-  const text = (value, x, { size = 24, bold = false, right = false, max = 1100 } = {}) => {
-    ctx.font = `${bold ? 'bold ' : ''}${size}px sans-serif`;
-    ctx.textAlign = right ? 'right' : 'left';
-    ctx.fillText(String(value), x, y, max);
+  const font = (size, bold) => { ctx.font = `${bold ? 'bold ' : ''}${size}px sans-serif`; };
+  const put = (value, x, at, { size = 21, bold = false, align = 'left', max } = {}) => {
+    font(size, bold);
+    ctx.textAlign = align;
+    ctx.fillText(String(value ?? ''), x, at, max);
   };
-  const finish = () => pages.push({ width: W, height: H, bytes: Uint8Array.from(atob(canvas.toDataURL('image/jpeg', 0.85).split(',')[1]), (c) => c.charCodeAt(0)) });
+  const finish = () => {
+    put(`${footer}${footer ? ' · ' : ''}Page ${pages.length + 1}`, W / 2, H - 40, { size: 17, align: 'center' });
+    pages.push({ width: W, height: H, bytes: Uint8Array.from(atob(canvas.toDataURL('image/jpeg', 0.88).split(',')[1]), (c) => c.charCodeAt(0)) });
+  };
   const page = () => {
     if (canvas) finish();
     canvas = Object.assign(document.createElement('canvas'), { width: W, height: H });
@@ -57,46 +71,116 @@ export function drawInvoice({ head, party, rows, totals, notes, logo, sign, qr, 
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, W, H);
     ctx.fillStyle = '#000';
-    y = 90;
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 1.5;
+    y = M;
   };
-  const line = (value, options, gap = 34) => {
-    if (y > H - 80) page();
-    text(value, 70, options);
-    y += gap;
+  /** Starts a new page when `height` does not fit; true when it did. */
+  const room = (height) => (y + height > H - M - 20 ? (page(), true) : false);
+  const wrap = (value, width, size, bold) => {
+    font(size, bold);
+    const out = [];
+    for (const part of String(value ?? '').split('\n')) {
+      let line = '';
+      for (const word of part.split(' ')) {
+        const next = line ? `${line} ${word}` : word;
+        if (line && ctx.measureText(next).width > width) { out.push(line); line = word; } else line = next;
+      }
+      out.push(line);
+    }
+    return out;
   };
-  const row = (cells, bold) => {
-    if (y > H - 80) page();
-    [[70, 470], [560, 130], [830, 130, true], [970, 130, true], [1040, 70, true], [1170, 120, true]]
-      .forEach(([x, max, right], i) => text(cells[i], x, { size: 22, bold, right, max }));
-    y += 34;
+  const shares = (list) => {
+    const total = list.reduce((t, c) => t + (c.w || 1), 0);
+    let x = M;
+    return list.map((c) => { const at = x; const width = ((c.w || 1) / total) * CW; x += width; return [at, width]; });
   };
-  /** Picture fitted in a box with its right edge at the margin. */
-  const picture = (image, top, size, right = 1170) => {
+  const fit = (image, x, top, size) => {
     const scale = Math.min(size / image.width, size / image.height);
-    ctx.drawImage(image, right - image.width * scale, top, image.width * scale, image.height * scale);
+    ctx.drawImage(image, x, top, image.width * scale, image.height * scale);
   };
+
+  const draw = {
+    title({ title, sub }) {
+      room(90);
+      put(title, W / 2, y + 30, { size: 32, bold: true, align: 'center' });
+      y += 46;
+      if (sub) { put(sub, W / 2, y + 14, { size: 19, align: 'center' }); y += 30; }
+      y += 8;
+    },
+    columns({ columns }) {
+      const at = shares(columns);
+      const cells = columns.map((c, i) => {
+        const size = c.image ? c.imageSize ?? 150 : 0;
+        const rows = (c.lines ?? []).filter((l) => l != null && l !== false && l !== '').map((l) => (typeof l === 'string' ? { text: l } : l))
+          .flatMap((l) => wrap(l.text, at[i][1] - 28 - (size ? size + 14 : 0), l.size ?? 21, l.bold).map((text) => ({ ...l, text })));
+        return { ...c, size, rows, height: Math.max(rows.reduce((t, l) => t + Math.round((l.size ?? 21) * 1.4), 0), size) + 26 };
+      });
+      const height = Math.max(...cells.map((c) => c.height));
+      room(height);
+      cells.forEach((c, i) => {
+        const [x, width] = at[i];
+        ctx.strokeRect(x, y, width, height);
+        let top = y + 12;
+        for (const l of c.rows) {
+          const size = l.size ?? 21;
+          put(l.text, x + 14, top + size, l);
+          top += Math.round(size * 1.4);
+        }
+        if (c.image) fit(c.image, x + width - c.size - 12, y + 12, c.size);
+      });
+      y += height;
+    },
+    table({ table: { cols, rows, foot = [], size = 20 } }) {
+      const at = shares(cols);
+      const lh = Math.round(size * 1.35);
+      const cellOf = (c) => (c && typeof c === 'object' ? c : { text: c ?? '' });
+      const line = (cells, bold, shade) => {
+        const parts = cells.map((c, i) => {
+          const cell = cellOf(c);
+          const align = cell.align ?? cols[i].align ?? 'left';
+          return { ...cell, align, bold: bold || cell.bold, lines: align === 'left' ? wrap(cell.text, at[i][1] - 16, size, bold || cell.bold) : [String(cell.text)] };
+        });
+        const height = Math.max(...parts.map((c) => c.lines.length)) * lh + 14;
+        if (room(height) && !shade) head();
+        if (shade) { ctx.fillStyle = '#e6e6e6'; ctx.fillRect(M, y, CW, height); ctx.fillStyle = '#000'; }
+        parts.forEach((c, i) => {
+          const [x, width] = at[i];
+          ctx.strokeRect(x, y, width, height);
+          const tx = c.align === 'right' ? x + width - 8 : c.align === 'center' ? x + width / 2 : x + 8;
+          c.lines.forEach((t, n) => put(t, tx, y + 7 + size + n * lh, { size, bold: c.bold, align: c.align, max: width - 12 }));
+        });
+        y += height;
+      };
+      const head = () => line(cols.map((c) => ({ text: c.label, align: c.align === 'right' ? 'right' : 'center' })), true, true);
+      room(lh * 3);
+      head();
+      rows.forEach((r) => line(r, false));
+      foot.forEach((r) => line(r, true));
+    },
+    lines({ lines, size = 21, bold = false }) {
+      for (const l of lines.filter((x) => x != null && x !== false && x !== '').map((x) => (typeof x === 'string' ? { text: x } : x))) {
+        const s = l.size ?? size;
+        for (const t of wrap(l.text, CW, s, l.bold ?? bold)) {
+          room(s * 1.5);
+          put(t, M, y + s + 4, { size: s, bold: l.bold ?? bold });
+          y += Math.round(s * 1.45);
+        }
+      }
+    },
+    sign({ sign: { left = [], right = [], image } }) {
+      room(210);
+      const top = y + 14;
+      if (image) fit(image, W - M - 220, top, 110);
+      right.forEach((t, i) => put(t, W - M, (i ? top + 150 : top + 22) + (i > 1 ? (i - 1) * 28 : 0), { size: 20, bold: i === 0, align: 'right' }));
+      left.forEach((t, i) => put(t, M, top + 150 + i * 28, { size: 20 }));
+      y = top + 190;
+    },
+    gap({ gap }) { y += gap; },
+  };
+
   page();
-  if (logo) picture(logo, 60, 170);
-  if (qr) picture(qr, 50, 250, logo ? 980 : 1170);
-  head.forEach((t, i) => line(t, i < 2 ? { size: i ? 36 : 28, bold: true } : {}, i < 2 ? 46 : 34));
-  y += 16;
-  party.forEach((t, i) => line(t, { bold: i === 0 }));
-  y = Math.max(y + 20, qr ? 345 : logo ? 275 : 0); // the table starts below the pictures
-  row(['Item', 'HSN', 'Qty', 'Rate', 'GST', 'Amount'], true);
-  rows.forEach((r) => row(r));
-  y += 16;
-  totals.forEach(([label, value], i) => {
-    if (y > H - 80) page();
-    text(label, 900, { bold: i === totals.length - 1, right: true });
-    text(value, 1170, { bold: i === totals.length - 1, right: true, max: 260 });
-    y += 36;
-  });
-  y += 16;
-  notes.forEach((t) => line(t, { size: 22 }));
-  if (y > H - 260) page();
-  if (sign) picture(sign, y, 140);
-  y += sign ? 175 : 60;
-  text(signer, 1170, { size: 22, right: true });
+  for (const block of blocks.filter(Boolean)) draw[Object.keys(draw).find((k) => k in block)](block);
   finish();
   return pages;
 }

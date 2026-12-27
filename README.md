@@ -23,6 +23,12 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 - GST item invoice, godown / batch / expiry, barcode, price level
 - Payroll voucher, pay slips, PF / ESI
 - Reports: Balance Sheet, P&L, Trial Balance, Day Book, registers, cash / fund flow, ratios, budget, interest, bill-wise, stock reports, exceptions, dashboard
+- Tally jaisi Balance Sheet (Liabilities baayein, Assets daayein, Profit & Loss A/c ka Opening + Current Period), Trading + Profit & Loss A/c, Trial Balance (Group-wise / Ledger-wise, Opening, Debit, Credit, Closing Dr / Cr), Alt+F1 Detailed / Condensed
+- Har report se drill-down: group → ledger → asli voucher (Enter ya tap), Esc se wapas, filter wahi rehte hain
+- Outstandings: bill-wise ageing (0-30, 30-60, 60-90, >90 din), WhatsApp reminder aur reminder PDF
+- Stock Item Vouchers (Inward / Outward / Closing), Godown Summary, Batch Summary, Manufacturing Summary
+- GSTR-1 (B2B, B2C, CDNR, HSN), GSTR-2 / Purchase Register, GSTR-3B; JSON aur CSV
+- A4 PDF: GST Tax Invoice (HSN table, amount in words, bank + UPI QR), Payment / Receipt voucher, Ledger Statement; P: Print / Alt+P
 - Banking: reconciliation, statement CSV match, cheque print
 - e-Invoice, e-Way Bill aur GSTR-1 ki JSON file
 - Kai companies, Owner / Staff / Viewer users, Edit Log, backup aur restore
@@ -74,6 +80,8 @@ site/dialogs.js                    Yes / No box, pick list, tarikh ka pop-up
 site/hub.js                        Create, Alter, Chart of Accounts, company select / backup / restore
 site/masters.js                    masters, order / stock vouchers, payroll
 site/reports.js                    Display More Reports
+site/statements.js                 Balance Sheet, P&L, Trial Balance, ageing, stock books, GST returns ka hisaab
+site/phase3.js, pdf.js             Tally-layout reports, drill-down, A4 PDF
 site/tools.js, tally-xml.js        banking, GST files, import / export, edit log
 site/extras.js, extras-logic.js    POS, GSTR-2B, PF / tax, FIFO, locked backup
 site/advanced.js                   kai column, scenario, forex, TDS certificate, challan

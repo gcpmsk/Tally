@@ -173,3 +173,22 @@ a.picked, a[data-voucher]:focus { background: #fbc02d; color: #000; outline: non
   .mfg-row > select:first-child, .mfg-row > .cost-name { grid-column: 1 / -1; }
   .mfg-row.line-head { display: none; }
 }
+
+/* ── Phase 3: T-shaped statements, drill-down rows, A4 print ── */
+table.tsheet { width: 100%; }
+.tsheet td:nth-child(3), .tsheet th:nth-child(3) { border-right: 2px solid #1c4e6b; }
+.tsheet .inner { color: #33475b; font-size: 0.9em; }
+.tsheet tr.total td { border-top: 2px solid #000; border-bottom: 3px double #000; font-weight: 700; }
+.tsheet td.grp a, a.grp { font-weight: 700; }
+.tsheet td.strong { font-weight: 700; font-style: italic; }
+.lv1 { padding-left: 1.2rem !important; } .lv2 { padding-left: 2.4rem !important; } .lv3 { padding-left: 3.6rem !important; }
+a.lv1, a.lv2, a.lv3, span.lv1 { display: inline-block; }
+.page td a[href]:focus { background: #fbc02d; color: #000; outline: none; }
+.share { gap: 0.3rem; flex-wrap: nowrap; }
+.filters .tabs.modes { margin: 0; }
+@media print {
+  @page { size: A4; margin: 12mm; }
+  .share, .vch-actions { display: none !important; }
+  .page a { color: #000; text-decoration: none; }
+  .tsheet td:nth-child(3), .tsheet th:nth-child(3) { border-right: 1px solid #000; }
+}

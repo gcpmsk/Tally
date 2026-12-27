@@ -12,7 +12,6 @@ import {
   STATES,
   VOUCHER_TYPES,
   amountInWords,
-  balanceSheet,
   balances,
   billsProblem,
   computeAcctInvoice,
@@ -24,10 +23,8 @@ import {
   ledgerGroup,
   numberOf,
   pendingBills,
-  profitAndLoss,
   rootGroup,
   toPaise,
-  trialBalance,
   typeLabel,
   voucherProblem,
 } from './books.js';
@@ -40,6 +37,7 @@ import { masterViews } from './masters.js';
 import { moreReports } from './reports.js';
 import { toolViews } from './tools.js';
 import { extraViews } from './extras.js';
+import { phase3Views } from './phase3.js';
 
 const root = document.getElementById('root');
 const toastBox = document.getElementById('toast');
@@ -811,6 +809,7 @@ function viewVoucher(id) {
       h('input', { maxlength: 500, value: draft.narration, oninput: (e) => (draft.narration = e.target.value) }),
     ),
     h('div', { class: 'row' }, save,
+      draft.id && h('button', { type: 'button', class: 'btn', id: 'voucher-pdf', onclick: () => printScreen() }, 'Voucher PDF (Alt+P)'),
       draft.id && h('button', { type: 'button', class: 'btn write', onclick: () => voucherAction('duplicate') }, 'Duplicate (Alt+2)'),
       draft.id && h('button', { type: 'button', class: 'btn write', onclick: () => voucherAction('cancel') }, 'Cancel voucher (Alt+X)'),
       draft.id && deleteVoucherButton(draft)),
@@ -1232,8 +1231,8 @@ function viewStatement(id) {
 
   return [
     h('h2', {}, `Ledger Vouchers — ${ledger.name}`),
-    h('div', { class: 'filters' }, dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), printButton()),
-    h('p', {}, `Opening balance: ${formatDrCr(figures.opening)}`),
+    h('div', { class: 'filters' }, dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), printButton(), h('button', { class: 'btn small', id: 'ledger-pdf', onclick: () => p3.ledgerPdf(id) }, 'Statement PDF (A4)')),
+    h('p', { class: 'result' }, `Opening Balance: ${formatDrCr(figures.opening)} · Closing Balance: ${formatDrCr(figures.closing)}`),
     state.user.role !== 'viewer' && voucherActions(),
     monthlySummary(id, figures.opening, from, to),
     table([col('Tarikh'), col('Voucher'), col('Saamne wala'), num('Debit'), num('Credit'), num('Balance')], rows, {
@@ -1268,82 +1267,17 @@ const REPORTS = {
   pl: 'Profit & Loss A/c',
   bs: 'Balance Sheet',
   stock: 'Stock Summary',
-  gst: 'GST',
-  outstanding: 'Outstanding',
+  gst: 'GST Reports',
+  outstanding: 'Outstandings',
 };
 
-/** Rows gathered under their group, as Tally shows them; open a group to drill down. */
-function groupBlocks(rows, keys, head) {
-  const groups = new Map();
-  // A ledger kept under the user's own group is listed under that group.
-  const shown = (r) => {
-    const found = state.ledgers.find((l) => l.name === r.name && l.group === r.group);
-    return groupLabel(found ? ledgerGroup(found, state.masters) : r.group);
-  };
-  for (const r of rows) {
-    const group = shown(r);
-    if (!groups.has(group)) groups.set(group, []);
-    groups.get(group).push(r);
-  }
-  const link = (name) => {
-    const found = state.ledgers.find((l) => l.name === name);
-    return found ? h('a', { href: `#ledger/${found.id}` }, name) : name;
-  };
-  return [...groups].map(([group, list]) => h('details', { class: 'group', open: !!state.filters.detailed },
-    h('summary', {}, h('strong', {}, group), h('span', { class: 'group-total' }, keys.map((k) => {
-      const total = list.reduce((t, r) => t + r[k], 0);
-      return h('span', {}, total ? rupees(total) : '');
-    }))),
-    table(head, list.map((r) => [link(r.name), ...keys.map((k) => (r[k] ? rupees(r[k]) : ''))]))));
-}
-
 const detailToggle = () => h('button', { class: 'btn small', onclick: () => { state.filters.detailed = !state.filters.detailed; render(); } }, state.filters.detailed ? 'Condensed (Alt+F1)' : 'Detailed (Alt+F1)');
-
-function sideTable(title, rows, totalLabel, total) {
-  return h('div', {}, h('h3', {}, title), groupBlocks(rows, ['amount'], [col('Ledger'), num('Amount')]),
-    h('p', { class: 'result' }, `${totalLabel}: ${rupees(total)}`));
-}
 
 function viewReports(kind = 'trial') {
   const to = state.filters.to;
   const from = state.filters.from || (state.vouchers.some((v) => v.date < fyStart()) ? fyStart() : '');
-  let body;
 
-  if (kind === 'pl') {
-    const pl = profitAndLoss(state.ledgers, state.vouchers, { from, to }, state.items);
-    body = [
-      h(
-        'div',
-        { class: 'split' },
-        sideTable('Kharche (Expenses)', [...pl.directExpense, ...pl.indirectExpense], 'Total kharche', pl.expense),
-        sideTable('Aamdani (Income)', [...pl.directIncome, ...pl.indirectIncome], 'Total aamdani', pl.income),
-      ),
-      h('p', { class: 'result' }, `Gross ${pl.grossProfit < 0 ? 'Loss' : 'Profit'}: ${rupees(Math.abs(pl.grossProfit))}`),
-      h('p', { class: 'result' }, `Net ${pl.netProfit < 0 ? 'Loss' : 'Profit'}: ${rupees(Math.abs(pl.netProfit))}`),
-    ];
-  } else if (kind === 'bs') {
-    const bs = balanceSheet(state.ledgers, state.vouchers, to, state.items);
-    body = [
-      h(
-        'div',
-        { class: 'split' },
-        sideTable('Liabilities', bs.liabilities, 'Total', bs.totalLiabilities),
-        sideTable('Assets', bs.assets, 'Total', bs.totalAssets),
-      ),
-      h('p', { class: 'result', id: 'difference' }, `Difference: ${rupees(Math.abs(bs.totalLiabilities - bs.totalAssets))}`),
-    ];
-  } else if (Object.hasOwn(biz.reports, kind)) {
-    body = biz.reports[kind]({ from, to });
-  } else {
-    const tb = trialBalance(state.ledgers, state.vouchers, to, state.items);
-    body = [
-      groupBlocks(tb.rows, ['dr', 'cr'], [col('Ledger'), num('Debit'), num('Credit')]),
-      h('p', { class: 'result' }, `Total Debit: ${rupees(tb.totalDr)} · Total Credit: ${rupees(tb.totalCr)}`),
-      h('p', { class: 'result', id: 'difference' }, `Difference: ${rupees(Math.abs(tb.difference))}`),
-      tb.difference !== 0 &&
-        h('p', { class: 'error' }, `Opening balances me ${rupees(Math.abs(tb.difference))} ka farak hai — ledgers ke opening balance check karein.`),
-    ];
-  }
+  const body = p3.reports[Object.hasOwn(p3.reports, kind) ? kind : 'trial']({ from, to });
 
   return [
     h(
@@ -1352,7 +1286,7 @@ function viewReports(kind = 'trial') {
       Object.entries(REPORTS).map(([key, label]) => h('a', { class: `tab${key === kind ? ' active' : ''}`, href: `#reports/${key}` }, label)),
     ),
     h('h2', {}, REPORTS[kind] ?? REPORTS.trial),
-    h('div', { class: 'filters' }, ['pl', 'stock', 'gst'].includes(kind) && dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), ['pl', 'bs', 'trial'].includes(kind) && detailToggle(), printButton()),
+    h('div', { class: 'filters' }, kind !== 'outstanding' && dateFilter('Se', 'from', from), dateFilter('Tak', 'to', to), kind !== 'gst' && detailToggle(), printButton()),
     body,
   ];
 }
@@ -1363,10 +1297,11 @@ const kit = dialogKit(h);
 // Screens take the work date (F2) as "today", so new entries and reports follow it.
 const ui = { state, h, field, table, col, num, rupees, showDate, today: workDate, workDate, fyStart, toast, api, run, loadBooks, render, ledgerDialog, createHere, kit, info };
 const masters = masterViews(ui);
-const biz = businessViews({ ...ui, masters, amountInWords });
+const biz = businessViews({ ...ui, masters, amountInWords, voucherPdf: (v) => p3.voucherPdf(v) });
+const p3 = phase3Views({ ...ui, masters, csvButton: biz.csvButton, download: biz.download });
 const tools = toolViews({ ...ui, download: biz.download, switchCompany });
 const extras = extraViews({ ...ui, download: biz.download }, masters);
-const viewMore = moreReports({ ...ui, csvButton: biz.csvButton, download: biz.download }, masters);
+const viewMore = moreReports({ ...ui, p3, csvButton: biz.csvButton, download: biz.download }, masters);
 const hub = masterHub({ ...ui, masters, biz, switchCompany, download: biz.download });
 
 function switchCompany(id) {
@@ -1392,6 +1327,8 @@ const VIEWS = {
   ledgers: viewLedgers,
   ledger: viewStatement,
   reports: viewReports,
+  group: (name, mode) => p3.viewGroup(name, mode),
+  stockitem: (id) => p3.viewStockItem(id),
   invoice: biz.viewInvoice,
   items: biz.viewItems,
   settings: biz.viewSettings,
@@ -1423,7 +1360,8 @@ function render() {
   if (focused >= 0) fields()[focused]?.focus();
   else if (view === 'home') root.querySelector('.menu-item')?.focus();
   else if (view === 'voucher') root.querySelector('.page form input')?.focus();
-  else root.querySelector('.page .menu-item')?.focus();
+  // A report opens with its first line chosen, so Enter drills down straight away.
+  else (root.querySelector('.page .menu-item') ?? root.querySelector('.page td a[href]'))?.focus({ preventScroll: true });
 }
 
 let shownHash = null;
@@ -1436,17 +1374,27 @@ const logout = () =>
     renderAuth();
   });
 
-const classic = classicShell({ state, h, workDate, period, newVoucher, switchCompany, setDate, setPeriod, createHere, companyDialog: (alter) => hub.companyDialog(alter), logout, kit });
+/** P: Print — an open voucher or ledger becomes an A4 PDF; any other screen goes to the browser's print. */
+function printScreen() {
+  const [name, a, b] = route();
+  const voucher = state.allVouchers.find((v) => v.id === (name === 'doc' ? b : a));
+  if (voucher && (name === 'voucher' || (name === 'doc' && a === 'edit'))) return p3.voucherPdf(voucher);
+  if (name === 'ledger' && ledgerById(a)) return p3.ledgerPdf(a);
+  window.print();
+}
+
+const classic = classicShell({ print: printScreen, state, h, workDate, period, newVoucher, switchCompany, setDate, setPeriod, createHere, companyDialog: (alter) => hub.companyDialog(alter), logout, kit });
 
 // Anything typed into a screen's form makes Esc ask before leaving.
 document.addEventListener('input', (event) => {
   if (event.target.closest?.('.page form')) state.dirty = true;
 });
 
-window.addEventListener('hashchange', () => {
+window.addEventListener('hashchange', (event) => {
   biz.leave(route());
   state.dirty = false;
-  classic.moved(location.hash);
+  // The address this event is about, so two quick moves both land on the Esc trail.
+  classic.moved(event.newURL ? new URL(event.newURL).hash : location.hash);
   // Leaving an edit screen throws away unsaved changes to that old voucher.
   if (state.draft?.id && route()[1] !== state.draft.id) state.draft = null;
   render();

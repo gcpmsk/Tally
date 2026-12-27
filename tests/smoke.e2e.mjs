@@ -486,6 +486,33 @@ try {
     await go('#home');
   });
 
+  await step('Phase 4: PDF file → editable preview → D1 → duplicate detection', async () => {
+    const source = await page.context().newPage();
+    await source.setContent('<h2>Sundry Debtors</h2><p>Ravi Textiles 1,250.25 Dr</p><p>Grand Total 1,250.25 Dr</p>');
+    const file = { name: 'group.pdf', mimeType: 'application/pdf', buffer: await source.pdf() };
+    await source.close();
+    await go('#tools/bulk');
+    const upload = page.locator('.bulk input[accept=".pdf"]');
+    await upload.setInputFiles(file);
+    const totals = page.locator('.bulk-preview .result');
+    await totals.waitFor({timeout:10000});
+    assert.match(await totals.innerText(), /1 party.*1250.25/);
+    await page.locator('.bulk-grid input').nth(1).fill('100.50');
+    assert.match(await totals.innerText(), /100.50/);
+    await page.getByText('Import All into Database').click();
+    await totals.waitFor({state:'detached',timeout:5000});
+    await page.waitForFunction(async () => (await (await fetch('/api/books')).json()).ledgers.some(l=>l.name==='Ravi Textiles' && l.opening===10050), null, {timeout:5000});
+    await upload.setInputFiles(file);
+    await page.getByText('Duplicate — skip').waitFor({timeout:5000});
+    await page.locator('.bulk-preview > select').selectOption('Update Balance');
+    assert.match(await totals.innerText(), /1250.25/);
+    await page.setViewportSize({width:390,height:844});
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.locator('.bulk input[type=file]').nth(2).setInputFiles({name:'items.csv',mimeType:'text/csv',buffer:Buffer.from('name,unit,hsn,gst,salePrice,purchasePrice,openingQty,openingRate\nNuts,Nos,7318,18,120,100,20,100')});
+    await page.locator('.bulk-grid input[value="Nuts"], .bulk-grid input[aria-label="name"]').first().waitFor({timeout:5000});
+    assert.equal(await page.locator('.bulk-grid input').first().inputValue(), 'Nuts');
+  });
+
   await step('clean up: every test entry removed', async () => {
     const left = await page.evaluate(async () => {
       const call = async (method, path, body) => {

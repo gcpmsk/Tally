@@ -1,9 +1,16 @@
 /** Opens the app without internet and shows the last loaded books (read only). Saving needs a connection. */
-const SHELL = 'bk-shell-1';
+const SHELL = 'bk-shell-2';
 const DATA = 'bk-data';
 
-self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener('install', event => event.waitUntil((async () => {
+  const cache = await caches.open(SHELL);
+  await cache.addAll(/* shell */ ['/']);
+  await self.skipWaiting();
+})()));
+self.addEventListener('activate', event => event.waitUntil((async () => {
+  await caches.delete('bk-shell-1');
+  await self.clients.claim();
+})()));
 
 async function answer(request, store, key) {
   try {
@@ -26,5 +33,5 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname === '/api/me') event.respondWith(answer(request, DATA, `${url.origin}/api/me`));
   // Each company keeps its own copy.
   else if (url.pathname === '/api/books') event.respondWith(answer(request, DATA, `${url.origin}/api/books?company=${request.headers.get('x-company') ?? ''}`));
-  else if (url.pathname === '/' || (/^\/[\w-]+\.(js|css|svg)$/.test(url.pathname) && url.pathname !== '/sw.js')) event.respondWith(answer(request, SHELL, `${url.origin}${url.pathname}`));
+  else if (url.pathname === '/' || (/^\/[\w-]+\.(js|css|svg|webmanifest)$/.test(url.pathname) && url.pathname !== '/sw.js')) event.respondWith(answer(request, SHELL, `${url.origin}${url.pathname}`));
 });

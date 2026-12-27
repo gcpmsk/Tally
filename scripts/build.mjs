@@ -92,6 +92,15 @@ async function main() {
 
   // 1. Static site
   await copyDir(SITE, DIST);
+  // Precache the small app shell; load PDF and Excel libraries only on demand.
+  const shell = (await fs.readdir(SITE)).filter(name => /\.(js|css|svg|webmanifest)$/.test(name) && !['pc.js', 'sw.js', 'styles.css'].includes(name));
+  const worker = await fs.readFile(path.join(SITE, 'sw.js'), 'utf8');
+  await fs.writeFile(path.join(DIST, 'sw.js'), worker.replace("/* shell */ ['/']", JSON.stringify(['/', ...shell])));
+  for (const [src, dest] of [
+    ['pdfjs-dist/build/pdf.min.mjs', 'pdf-reader.js'],
+    ['pdfjs-dist/build/pdf.worker.min.mjs', 'pdf.worker.js'],
+    ['read-excel-file/bundle/read-excel-file.min.js', 'xlsx-reader.js'],
+  ]) await fs.copyFile(path.join(ROOT, 'node_modules', src), path.join(DIST, dest));
 
   if (!stat) {
     await fs.writeFile(path.join(DIST, 'installer-manifest.json'), `${JSON.stringify({ ...META, excluded: true, size: 0, parts: [] }, null, 2)}\n`);

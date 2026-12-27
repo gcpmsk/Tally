@@ -202,3 +202,16 @@ R2) DHYAN DEIN
 - WhatsApp sirf message taiyar karke kholta hai, PDF apne aap attach nahi hoti
 - Test: local server par headless Chromium. Asli printer, phone ka share sheet aur live
   Cloudflare D1 par test nahi hua
+
+PHASE 4 (27-12-2026): IMPORT / EXPORT AUR LOCAL TEST
+- O: Import me text PDF, CSV aur Excel (.xlsx), sample CSV, editable preview,
+  party count, Dr/Cr, duplicate Skip / ledger Update Balance. D1 me 500 rows per batch.
+- E: Export me alag Masters aur Vouchers XML. Import ke liye nayi company me
+  Masters aur Day Book XML saath chunein. File transfer hai, live sync nahi.
+- PWA shell cache, offline read-only. Save ke liye internet chahiye.
+- Local: 54 unit + 11 API + 21 browser steps pass; Sales, Receipt aur Manufacturing
+  ke baad Trial Balance aur Balance Sheet difference ₹0.00. Test data hata diya.
+- Baaki: asli Silver PDF aur Windows Silver/Gold par milaan, production load test.
+  Generated PDF par browser test hua. Scans/OCR nahi; custom columns, wrapped names,
+  inferred Dr/Cr aur closing-as-opening ko save se pehle original se milaayein.
+  Pehle likhi XML field limitations ab bhi lagu hain.

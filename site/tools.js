@@ -1,3 +1,4 @@
+import { bulkView } from './bulk.js';
 /** Utilities: companies, banking, GST files, import / export, audit log, calculator. */
 import { GROUPS, NON_BOOK_TYPES, balances, calculate, formatDrCr, numberOf, toPaise, amountInWords } from './books.js';
 import { fromTallyXml, toTallyXml } from './tally-xml.js';
@@ -231,22 +232,6 @@ export function toolViews(ui) {
       report.wrong.length > 0 && table([col('Ledger'), num('Tally me'), num('Yahan')], report.wrong.slice(0, 200).map((l) => [l.name, formatDrCr(l.closing), formatDrCr(l.here)])),
       !report.checked && h('p', { class: 'muted' }, 'File me closing balance nahi tha — Trial Balance ko Tally ke Trial Balance se milayein.'),
       report.skipped.length + report.warnings.length > 0 && h('button', { class: 'btn', onclick: () => download('import-report.txt', ['CHHUTE HUE VOUCHER', ...report.skipped, '', 'DHYAN DEIN', ...report.warnings].join('\n'), 'text/plain') }, `Chhute hue (${report.skipped.length}) aur warnings (${report.warnings.length}) download`));
-    /** Ledgers: name,group,opening(Dr +, Cr -),gstin · Items: name,unit,hsn,gst,salePrice,purchasePrice,openingQty,openingRate */
-    const importCsv = (kind) => async (file) => {
-      const [, ...rows] = parseCsv(await readText(file));
-      const failed = [];
-      for (const r of rows) {
-        const signed = (t) => (String(t).startsWith('-') ? -1 : 1) * (toPaise(String(t || 0).replace('-', '')) ?? 0);
-        try {
-          if (kind === 'ledgers') await api('POST', 'ledgers', { name: r[0], group: Object.hasOwn(GROUPS, r[1]) ? r[1] : 'Suspense A/c', opening: signed(r[2]), gstin: r[3] || '' });
-          else await api('POST', 'items', { name: r[0], unit: r[1] || 'Nos', hsn: r[2] || '', gst: Number(r[3] || 0), salePrice: signed(r[4]), purchasePrice: signed(r[5]), openingQty: Number(r[6] || 0), openingRate: signed(r[7]) });
-        } catch (err) { failed.push(`${r[0]}: ${err.message}`); }
-      }
-      await loadBooks();
-      toast(`${rows.length - failed.length} import hue, ${failed.length} fail.`, failed.length ? 'bad' : 'ok');
-      if (failed.length) download('import-errors.txt', failed.join('\n'), 'text/plain');
-      render();
-    };
     /** Budgets: name,ledger,from,to,amount (dates YYYY-MM-DD or DD-MM-YYYY) */
     const importBudgets = async (file) => {
       const [, ...rows] = parseCsv(await readText(file));
@@ -269,7 +254,8 @@ export function toolViews(ui) {
       h('h3', {}, 'Export'),
       h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: () => json(`backup-${today()}.json`, snapshot()) }, 'Backup (JSON)'),
-        h('button', { class: 'btn', onclick: () => download(`tally-${today()}.xml`, toTallyXml(snapshot()), 'application/xml') }, 'Tally XML export')),
+        h('button', { class: 'btn', onclick: () => download(`tally-${today()}.xml`, toTallyXml(snapshot()), 'application/xml') }, 'Tally XML export'),
+        ['masters', 'vouchers'].map(scope => h('button', { class: 'btn', onclick: () => download(`tally-${scope}-${today()}.xml`, toTallyXml(snapshot(), scope), 'application/xml') }, `Export ${scope} XML`))),
       owner && [
         h('h3', {}, 'Tally se poora data (khali company me)'),
         h('ol', { class: 'muted small' },
@@ -283,10 +269,8 @@ export function toolViews(ui) {
         fileInput('Backup restore (JSON)', '.json', async (f) => restore(freshIds(JSON.parse(await readText(f))))),
       ],
       state.user.role !== 'viewer' && [
-        h('h3', {}, 'Excel (CSV) import'),
-        fileInput('Ledgers: name, group, opening (Cr me minus), gstin', '.csv', importCsv('ledgers')),
+        h('a', { href: '#tools/bulk' }, 'Import Tally PDF / CSV / Excel'),
         fileInput('Budgets: budget name, ledger, se (date), tak (date), amount', '.csv', importBudgets),
-        fileInput('Items: name, unit, hsn, gst%, sale rate, purchase rate, opening qty, opening rate', '.csv', importCsv('items')),
       ],
     ];
   }
@@ -308,7 +292,7 @@ export function toolViews(ui) {
     ['company', 'Company Select / Create', companies], ['banking', 'Bank Reconciliation', banking], ['cheques', 'Cheque Printing', cheques],
     ['einvoice', 'e-Invoice', () => gstPortal(eInvoice, 'einvoice', [['irn', 'IRN'], ['ackNo', 'Ack no.'], ['signedQr', 'Signed QR text']])],
     ['eway', 'e-Way Bill', () => gstPortal(eWay, 'ewaybill', [['vehicle', 'Vehicle no.'], ['distance', 'Distance km'], ['ewayNo', 'e-Way bill no.']])],
-    ['gstr1', 'GSTR-1 File', gstr1], ['data', 'Import / Export / Backup', data], ['audit', 'Edit Log (Audit Trail)', audit], ['split', 'Split Company', split], ['calculator', 'Calculator', calculator],
+    ['gstr1', 'GSTR-1 File', gstr1], ['bulk', 'Import Tally PDF (Debtors / Creditors / Trial Balance)', () => bulkView(ui, parseCsv, readText)], ['data', 'Import / Export / Backup', data], ['audit', 'Edit Log (Audit Trail)', audit], ['split', 'Split Company', split], ['calculator', 'Calculator', calculator],
   ];
 
   return {

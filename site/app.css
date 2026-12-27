@@ -257,3 +257,10 @@ details.group > summary { cursor: pointer; }
 .invoice.compact { font-size: 0.8rem; }
 .invoice.compact td, .invoice.compact th { padding: 0.15rem 0.3rem; }
 textarea { width: 100%; font: inherit; }
+.bulk, .bulk-preview { min-width:0; max-width:100%; overflow-wrap:anywhere }
+.bulk input, .bulk select { max-width:100%; padding:6px; margin:4px 0 }
+.bulk-grid { overflow:auto; max-height:48vh; margin-bottom:8px }
+.bulk-grid th { position:sticky; top:0; background:#194466; color:white }
+.bulk-grid td { white-space:nowrap; padding:2px 5px }
+.bulk-grid input { width:9rem }
+.bulk-grid td:first-child input { width:16rem }

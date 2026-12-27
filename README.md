@@ -39,6 +39,14 @@ Cloudflare Pages (website + API) aur Cloudflare D1 (database) par chalta hai.
 - Bill me extra charge / landed cost, voucher numbering, logo / QR print, price slab, TDS apne aap, forex, scenario, kai column report, per-user permission, offline dekhna
 - Pay heads, attendance, TDS 26Q / 24Q working sheet, Split Company, Tally se aaye item bill ka edit
 
+## Phase 4 — O: Import / E: Export
+
+- Owner: **O → Import Tally PDF (Debtors / Creditors / Trial Balance)**. Use a selectable-text, ledger-level Group Summary or Trial Balance (up to 25 MB). The browser reads PDF coordinates, section names and Dr/Cr. Review every row: missing groups/sides are inferred; a closing-only report becomes opening. Remove headings/subtotals and check totals before saving. No OCR, `.xls` or guaranteed support for custom layouts.
+- **CSV / Excel**: download a sample CSV, retain its column order, and save as CSV or `.xlsx` (first sheet). Amounts are rupees; negative ledger opening means Cr. Use built-in groups. **Skip** ignores existing names; **Update Balance** changes only existing ledger openings, not group/contact details. First occurrence wins within a file. Stock duplicates are skipped.
+- **Import All into Database** sends up to 500 rows per D1 transaction. Earlier batches remain saved if another fails. Check the books before retrying. Offline viewing is read-only after loading online; imports require internet.
+- **E → Tally XML / Backup**: export masters first and vouchers second for PC import. Back up both companies first. File transfer, not automatic live sync. Verify reports against the source; original Silver PDFs and Windows Silver/Gold have not been independently tested.
+- Local verification: 54 unit and 11 API tests, 21 Chromium smoke steps including a generated text PDF and reconciliation. Use separate fresh local D1 stores for API and browser tests (signup quota).
+
 ## Tally se poora data lana
 
 1. TallyPrime: **Alt+E → Masters → All Masters → XML**.
@@ -98,10 +106,11 @@ tests/                             accounting aur API tests
 ## Local
 
 ```bash
+npm ci             # Node 22 recommended; required before build
 npm run dev        # http://localhost:3000, local D1 ke saath
 npm test           # accounting rules
 npm run test:api   # API (npm run dev chalu hona chahiye; sirf local par chalayein)
-npm run test:e2e   # browser me poora flow (pehle: npm i --no-save playwright && npx playwright install chromium)
+npm run test:e2e   # browser me poora flow (pehle: npx playwright install chromium)
 npm run build:pc   # /pc ke installer parts ke saath build
 ```
 

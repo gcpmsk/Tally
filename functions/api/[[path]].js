@@ -1281,6 +1281,27 @@ async function snapshot(db, userId, id) {
   return voucher.results[0] ? { ...voucher.results[0], entries: entries.results, meta: meta.results[0]?.data } : null;
 }
 
+/** Add masters without replacing books. Updates only touch opening balances. */
+async function bulkMasters({ db, user: { books }, body: { kind, rows } }) {
+  if (!['items', 'ledgers'].includes(kind) || !Array.isArray(rows) || !rows.length || rows.length > 500)
+    fail(400, 'Send 1–500 ledgers or items per batch.');
+  const adds = [], updates = [], seen = new Set();
+  for (const row of rows) {
+    if (!row || typeof row.name !== 'string') fail(400, 'Master name missing.');
+    const key = row.name.trim().toLowerCase();
+    if (seen.has(key)) fail(400, `Repeated name: ${row.name}`);
+    seen.add(key);
+    if (kind === 'ledgers' && row.update) updates.push(ledgerInput(row));
+    else adds.push(row);
+  }
+  const { statements } = bulkInsert(db, books, { [kind]: adds }, { newId: () => crypto.randomUUID(), known: new Set() });
+  if (updates.length) statements.push(db.prepare(`UPDATE ledgers SET opening = json_extract(j.value, '$.opening')
+    FROM json_each(?2) AS j WHERE ledgers.user_id = ?1 AND ledgers.name = json_extract(j.value, '$.name')`)
+    .bind(books, JSON.stringify(updates)));
+  const results = await db.batch(statements);
+  return json({ added: adds.length, updated: updates.length ? results.at(-1).meta.changes : 0 });
+}
+
 /**
  * Validate backup / Tally records and turn them into insert statements for one
  * company. `newId` picks each record's id; `known` holds usable ledger ids.
@@ -1457,13 +1478,14 @@ const PRIVATE_ROUTES = {
   'GET audit': getAudit,
   'POST restore': restore,
   'POST import': importData,
+  'POST bulk': bulkMasters,
   'POST password': changePassword,
 };
 
 /** Owner: everything. Staff: enter and edit. Entry: new vouchers only. Sales: new sales bills only. Viewer: read only. */
 function authorize(role, method, resource, body) {
   if (resource === 'password') return;
-  const ownerOnly = ['members', 'rights', 'profile', 'companies', 'audit', 'restore', 'import'].includes(resource) || method === 'DELETE';
+  const ownerOnly = ['members', 'rights', 'profile', 'companies', 'audit', 'restore', 'import', 'bulk'].includes(resource) || method === 'DELETE';
   const creates = method === 'POST' && ((role === 'entry' && ['vouchers', 'invoices', 'docs'].includes(resource)) || (role === 'sales' && resource === 'invoices' && body.kind === 'sales'));
   if (role !== 'owner' && (ownerOnly || !(method === 'GET' || role === 'staff' || creates))) fail(403, 'Aapko iski permission nahi hai.');
 }

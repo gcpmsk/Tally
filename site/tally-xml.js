@@ -438,7 +438,7 @@ const share = (rows, total) => {
 };
 
 /** Masters, accounting vouchers, item invoices and stock / order vouchers, in Tally's import format. */
-export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
+export function toTallyXml({ ledgers, items, vouchers, masters = [] }, scope = 'all') {
   const ledger = new Map(ledgers.map((l) => [l.id, l]));
   const item = new Map(items.map((i) => [i.id, i]));
   const byId = new Map(vouchers.map((v) => [v.id, v]));
@@ -577,7 +577,7 @@ export function toTallyXml({ ledgers, items, vouchers, masters = [] }) {
       .map((n) => centre(n, tag('CATEGORY', of('costcentre').find((c) => c.name === n)?.data.category || CATEGORY))),
     ...of('employee').map((e) => centre(e.name, `<CATEGORY>${CATEGORY}</CATEGORY><FORPAYROLL>Yes</FORPAYROLL><ISEMPLOYEEGROUP>No</ISEMPLOYEEGROUP>${tag('MAILINGNAME', e.data.code)}${tag('DESIGNATION', e.data.designation)}${tag('DATEOFJOIN', day(e.data.joined))}${tag('PANNUMBER', e.data.pan)}${tag('UANNUMBER', e.data.uan)}${tag('BANKACCOUNTNUMBER', e.data.bank)}`)),
     ...of('vouchertype').map((t) => master('VOUCHERTYPE', t.name, tag('PARENT', t.data.parent))),
-    ...voucherRows,
+    ...(scope === 'masters' ? [] : voucherRows),
   ];
-  return `<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME></REQUESTDESC><REQUESTDATA>\n${rows.join('\n')}\n</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>\n`;
+  return `<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>${scope === 'vouchers' ? 'Vouchers' : 'All Masters'}</REPORTNAME></REQUESTDESC><REQUESTDATA>\n${(scope === 'vouchers' ? voucherRows : rows).join('\n')}\n</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>\n`;
 }

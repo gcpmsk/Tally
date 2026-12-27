@@ -152,7 +152,7 @@ export function classicShell(app) {
     ['Y', 'Data', () => rows([['Backup', '#tools/data'], ['Restore', '#tools/data', '', true], ['Password-locked Backup', '#extra/vault'], ['Split (new financial year)', '#tools/split', '', true]])],
     ['Z', 'Exchange', () => rows([['e-Invoice', '#tools/einvoice'], ['e-Way Bill', '#tools/eway'], ['GSTR-1 File', '#tools/gstr1'], ['GSTR-2A / 2B Reconciliation', '#extra/gstr2b'], ['Bank Statement Match', '#tools/banking']])],
     ['G', 'Go To', goTo],
-    ['O', 'Import', () => rows([['Masters & Transactions (Tally XML)', '#tools/data', '', true], ['Excel (CSV): Ledgers, Items, Budgets', '#tools/data'], ['Backup (JSON)', '#tools/data', '', true]])],
+    ['O', 'Import', () => rows([['Import Tally PDF (Debtors / Creditors / Trial Balance)', '#tools/bulk', '', true], ['Masters & Transactions (Tally XML)', '#tools/data', '', true], ['CSV / Excel: Ledgers & Stock Items', '#tools/bulk', '', true], ['Budgets (CSV)', '#tools/data'], ['Backup (JSON)', '#tools/data', '', true]])],
     ['E', 'Export', () => rows([['Current screen (voucher / ledger: A4 PDF)', print, 'Alt+P'], ['Tally XML / Backup (JSON)', '#tools/data'], ['Excel (CSV) — report ke upar ka button', () => {}]])],
     ['M', 'E-Mail', () => rows([['E-Mail current screen', () => share('mail')], ['WhatsApp current screen', () => share('whatsapp')], navigator.share && ['Share…', () => share('share')]])],
     ['P', 'Print', print],

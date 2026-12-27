@@ -174,7 +174,7 @@ export function bulkView({ h, state, api, run, toast, download, loadBooks, rende
       labels.forEach((l,i) => l.textContent = status[start+i]);
       const invalid = status.filter(s => s.startsWith('Check')).length;
       totals.textContent = `${rows.length} ${ledger ? (rows.length === 1 ? 'party' : 'parties') : 'items'} · ${pending.length} selected · ${invalid} invalid` +
-        (ledger ? ` · Total Dr ₹${(dr/100).toFixed(2)} · Total Cr ₹${(cr/100).toFixed(2)}` : '');
+        (ledger ? ` · Total Dr ₹${(dr/100).toFixed(2)} · Total Cr ₹${(cr/100).toFixed(2)} · Difference ₹${(Math.abs(dr-cr)/100).toFixed(2)}${dr!==cr ? " — review if full trial balance" : ""}` : '');
       submit.disabled = !!invalid || !pending.length;
       return result;
     }

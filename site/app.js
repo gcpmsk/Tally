@@ -2,6 +2,7 @@
  * Bahi Khata web app: login, vouchers, ledgers and reports.
  * All user text goes into the page through h(), never through innerHTML.
  */
+import { buttons, customFields } from './addons.js';
 import {
   BILL_TYPES,
   CASH_GROUPS,
@@ -786,6 +787,7 @@ function viewVoucher(id) {
       'label',
       { class: 'field' },
       h('span', {}, 'Narration'),
+      customFields(ui,'voucher',draft.meta.custom ??= {}),
       h('input', { maxlength: 500, value: draft.narration, oninput: (e) => (draft.narration = e.target.value) }),
     ),
     h('div', { class: 'row' }, save,
@@ -868,7 +870,7 @@ async function voucherAction(name, v = pickedVoucher()) {
     if (v.doc) return masters.copyDoc(v);
     if (v.invoice) return biz.copyInvoice(v);
     const copy = { ...draftFrom(v), id: null, number: undefined };
-    for (const key of ['voucherNo', 'irn', 'ackNo', 'ewayNo', 'signedQr', 'bankDate', 'chequeNo', 'payroll', 'tds']) delete copy.meta[key];
+    for (const key of ['voucherNo', 'ewayValid', 'irn', 'ackNo', 'ewayNo', 'signedQr', 'bankDate', 'chequeNo', 'payroll', 'tds']) delete copy.meta[key];
     state.draft = copy;
     toast(`${label} ki copy — badal kar save karein.`);
   } else {
@@ -1020,6 +1022,7 @@ function ledgerDialog(ledger, { onSaved, group } = {}) {
   const dialog = h('dialog', { class: 'master', onclose: () => dialog.remove() });
   const isParty = (name) => ['Sundry Debtors', 'Sundry Creditors'].includes(rootGroup(name, state.masters));
   const isBank = (name) => ['Bank Accounts', 'Bank OD A/c'].includes(rootGroup(name, state.masters));
+  const custom = {...x.custom};
   const current = ledger ? ledgerGroup(ledger, state.masters) : group ?? 'Sundry Debtors';
   const input = (label, name, value, more = {}) => field(label, { name, value: value ?? '', ...more });
   const choose = (label, name, value, options, create) => masters.labelled(label, masters.select({ name, value: value ?? '', 'data-create': create }, options));
@@ -1066,6 +1069,7 @@ function ledgerDialog(ledger, { onSaved, group } = {}) {
           gstin: get('gstin'),
           address: get('address'),
           details: {
+            ...(Object.keys(custom).length && {custom}),
             state: get('state'), country: get('country'), regType: get('regType'), phone: get('phone'), whatsapp: get('whatsapp'), email: get('email'), pan: get('pan').toUpperCase(), contact: get('contact'),
             billWise: data.has('billWise'), creditDays: days, creditLimit: limit, interest, bank: get('bank'), account: get('account'), ifsc: get('ifsc').toUpperCase(),
             tdsNature: get('tdsNature'), tcsNature: get('tcsNature'), priceLevel: get('priceLevel'),
@@ -1087,6 +1091,7 @@ function ledgerDialog(ledger, { onSaved, group } = {}) {
       },
     },
     h('h3', {}, ledger ? 'Ledger Alteration' : 'Ledger Creation'),
+    customFields(ui,'ledger',custom),
     h('div', { class: 'row' }, input('Name', 'name', ledger?.name, { required: true, maxlength: 200 }), masters.labelled('Under (group)', groupSelect)),
     h('div', { class: 'row' },
       input('Opening balance (₹)', 'opening', opening ? (Math.abs(opening) / 100).toFixed(2) : '', { inputmode: 'decimal' }),
@@ -1278,7 +1283,7 @@ const kit = dialogKit(h);
 // Screens take the work date (F2) as "today", so new entries and reports follow it.
 const ui = { state, h, field, table, col, num, rupees, showDate, today: workDate, workDate, fyStart, toast, api, run, loadBooks, render, ledgerDialog, createHere, kit, info };
 const masters = masterViews(ui);
-const biz = businessViews({ ...ui, masters, amountInWords, voucherPdf: (v) => p3.voucherPdf(v) });
+const biz = businessViews({ ...ui, statutory: v => tools.statutory(v), masters, amountInWords, voucherPdf: (v) => p3.voucherPdf(v) });
 const p3 = phase3Views({ ...ui, masters, csvButton: biz.csvButton, download: biz.download });
 const tools = toolViews({ ...ui, download: biz.download, switchCompany });
 const extras = extraViews({ ...ui, download: biz.download }, masters);
@@ -1338,6 +1343,7 @@ function render() {
 
   const closed = hidden().includes(view) || hidden().includes(`${view}/${param ?? 'trial'}`);
   root.replaceChildren(...classic.frame(closed ? [h('p', {}, 'Ye screen Owner ne aapke liye band ki hai.')] : VIEWS[view](param, extra)));
+  if (!closed && ['home','reports','more'].includes(view)) root.querySelector('.page').append(...buttons(ui));
   if (focused >= 0) fields()[focused]?.focus();
   else if (view === 'home') root.querySelector('.menu-item')?.focus();
   else if (view === 'voucher') root.querySelector('.page form input')?.focus();

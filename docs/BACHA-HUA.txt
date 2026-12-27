@@ -249,3 +249,16 @@ PHASE 5 (27-12-2026) — Advanced modules, local verification
   0 console errors / failed API calls in smoke. Temporary D1 data removed.
 - B/C/D ki external services, offline writes, sync, TDL, encryption, translations,
   statutory certification aur baaki listed limitations ko complete nahi maana hai.
+
+PHASE 6 (27-12-2026) — local build
+- F11 HTTPS webhook (Test / Production, owner, page-only token), B2B item Sales
+  Portal Assist, IRN/Ack/signed QR/EWB validity D1 + PDF. Provider adapter required.
+- F1 Web-TDL declarative field packs, report links, three PDF formats. No native
+  .tdl / executable JS. WhatsApp attachment manual. JSON/ZIP restore + PC XML pair,
+  XML preflight and ledger PDF difference. Users and audit history not in ZIP.
+- 59 unit, 11 API, 22 Chromium steps pass. TB/BS difference ₹0.00 before/after
+  restore. Mock GSP only. No console/API failures in smoke. Test DBs removed.
+- Remaining: actual GSP auth adapters, NIC schema/certification and signature checks,
+  voucher PDF/OCR, real printers and Windows Silver/Gold roundtrip verification.
+  Earlier B/C/D items outside this scope (bank, filing, offline writes, sync,
+  encryption, translation, payroll/tax edge cases, etc.) remain open.

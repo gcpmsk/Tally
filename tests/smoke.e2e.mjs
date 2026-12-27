@@ -112,7 +112,7 @@ try {
       await box.locator('select[name=side]').selectOption(side);
       await box.locator('input[name=creditDays]').fill('30');
       await box.locator('input[name=creditLimit]').fill('100000');
-      await box.locator('input[name=address]').fill('12 Chandni Chowk');
+      await box.locator('input[name=address]').fill('12 Chandni Chowk, Delhi 110006');
       await box.locator('select[name=state]').selectOption('Delhi');
       await box.locator('input[name=phone]').fill('9876543210');
       await box.locator('input[name=whatsapp]').fill('9876543210');
@@ -217,6 +217,46 @@ try {
     await shot('desktop-invoice');
   });
 
+  await step('Phase 6: mock GSP, D1, add-on and snapshot', async () => {
+    const invoice = await page.evaluate(() => location.hash);
+    await page.getByText('Portal Assist e-Invoice').waitFor();
+    await go('#settings/features');
+    await page.fill('.page input[name=gstin]', '07ABCDE1234F1Z6');
+    await page.fill('.page input[name=address]', 'Market, Delhi 110001');
+    await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/books')), key('Control+a')]);
+    await go('#tools/plugins');
+    await page.locator('.page p').filter({hasText:'Transport'}).getByText('Enable').click();
+    await page.getByText('Disable',{exact:true}).waitFor();
+    await go('#tools/gsp');
+    await page.route('https://mock.invalid/gsp', route => route.fulfill({json:{Irn:'a'.repeat(64),AckNo:'123456789012345',SignedQRCode:'mock-qr'}}));
+    await page.selectOption('.page select','Production');
+    await page.fill('.page input[type=url]','https://mock.invalid/gsp');
+    await page.fill('.page input[type=password]','mock');
+    await page.getByText('Use connector').click();
+    await go(invoice);
+    await page.getByText('Generate Live e-Invoice').click();
+    await page.getByText(/Ack: 123456789012345/).waitFor();
+    await page.getByText('Import NIC response').click();
+    await page.fill('.page textarea',JSON.stringify({ewayBillNo:'123456789012',validUpto:'25/12/2026'}));
+    await page.getByText('Save EWB').click();
+    await page.getByText(/EWB valid until/).waitFor();
+    const meta=(await books()).vouchers.find(v=>v.invoice).meta;
+    assert.equal(meta.ewayNo,'123456789012');
+    assert.equal(meta.signedQr,'mock-qr');
+    for (const format of ['Thermal','A5','A4']) {
+      await go('#tools/plugins');
+      const row=page.locator('.page p').filter({hasText:format});
+      await row.getByText('Enable').click();
+      await row.getByText('Disable').waitFor();
+      await go(invoice);
+      await Promise.all([page.waitForEvent('download'),page.getByText(`Invoice PDF (${format})`).click()]);
+    }
+    await go('#tools/diagnostics');
+    const [zip]=await Promise.all([page.waitForEvent('download'),page.getByText(/Full Company Snapshot/).click()]);
+    assert.match(zip.suggestedFilename(),/zip$/);
+    await go(invoice);
+  });
+
   await step('F6: receipt voucher', async () => {
     await key('F6');
     await atHash('#voucher');
@@ -251,9 +291,10 @@ try {
     await go('#company');
     const backup = await page.evaluate(async () => {
       const b = await (await fetch('/api/books')).json();
-      return JSON.stringify({ company: 'Smoke Restored', profile: b.profile, ledgers: b.ledgers, items: b.items, masters: b.masters, vouchers: b.vouchers });
+      const {bundle}=await import('/bridge.js');
+      return Array.from(await bundle({ company: 'Smoke Restored', profile: b.profile, ledgers: b.ledgers, items: b.items, masters: b.masters, vouchers: b.vouchers }));
     });
-    await page.locator('.page input[type=file]').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(backup) });
+    await page.locator('.page input[type=file]').setInputFiles({ name: 'backup.zip', mimeType: 'application/zip', buffer: Buffer.from(backup) });
     await box.waitFor();
     await key('y');
     await page.waitForFunction(() => document.querySelector('.titlebar strong')?.textContent === 'Smoke Restored', null, { timeout: 60_000 });

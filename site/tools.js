@@ -1,6 +1,9 @@
+import { bundle, diagnostics, readBackup } from './bridge.js';
+import { settings, statutory } from './connect.js';
+import { manager } from './addons.js';
 import { bulkView } from './bulk.js';
 /** Utilities: companies, banking, GST files, import / export, audit log, calculator. */
-import { GROUPS, NON_BOOK_TYPES, balances, calculate, formatDrCr, numberOf, toPaise, amountInWords } from './books.js';
+import { GSTIN_PATTERN, GROUPS, NON_BOOK_TYPES, balances, calculate, formatDrCr, numberOf, toPaise, amountInWords } from './books.js';
 import { fromTallyXml, toTallyXml } from './tally-xml.js';
 import { freshIds, upload } from './importer.js';
 import { splitBooks } from './split.js';
@@ -171,9 +174,13 @@ export function toolViews(ui) {
 
   function validate(v, road = false) {
     const { party, lines } = v.invoice;
+    if (!/^[A-Za-z1-9][A-Za-z0-9/-]{0,15}$/.test(numberOf(v)) || !lines.length || lines.length > 1000 || v.invoice.total <= 0) throw Error('Check document number, line count and total.');
+    if (lines.some(l => !l.name || !l.unit || !(l.qty>0) || l.taxable<0 || !(l.gst>=0 && l.gst<=100))) throw Error('Check item, unit, quantity, value and tax rate.');
     if (lines.some(l => !/^(?:\d{4}|\d{6}|\d{8})$/.test(l.hsn))) throw new Error('HSN must have 4, 6 or 8 digits.');
     if (!pin(state.profile.address) || !pin(party.address)) throw new Error('Seller and buyer PIN required.');
-    if (![state.profile.gstin, party.gstin].every(g => /^\d{2}[A-Z0-9]{13}$/.test(g))) throw new Error('Valid B2B GSTIN required.');
+    if (![state.profile.gstin, party.gstin].every(g => GSTIN_PATTERN.test(g))) throw new Error('Valid B2B GSTIN required.');
+    if ([state.profile.address,party.address].some(a=>a.trim().length<3 || a.length>100 || pin(a)<100000)) throw Error('Check address (3–100 characters) and PIN.');
+    if (v.invoice.composition || lines.some(l=>!/^([a-zA-Z]{3}|[a-zA-Z]{2})$/.test(l.unit) || l.billed===0)) throw Error('Check regular taxpayer status, quantity and GST units.');
     if (!road) return;
     const { transporter, vehicle, distance } = v.meta || {};
     if (v.invoice.kind !== 'sales' || !/^[A-Z0-9]{15}$/.test(transporter || '') || !/^[A-Z0-9]{6,12}$/.test(vehicle || '') || !Number.isInteger(+distance) || +distance < 1 || +distance > 4000)
@@ -212,7 +219,7 @@ export function toolViews(ui) {
   const edit = (v, key, label) => h('input', { class: 'tiny', placeholder: label, value: v.meta?.[key] ?? '', onchange: (e) => run(e.target, async () => { await api('PUT', `meta/${v.id}`, { [key]: e.target.value }); await loadBooks(); render(); toast('Save ho gaya.'); }) });
 
   const gstPortal = (make, name, keys) => [
-    h('p', { class: 'muted small' }, 'JSON file banti hai; use sarkari portal par upload karein, phir mila hua number yahan likhein. Portal se seedha connection nahi hai.'),
+    h('p', { class: 'muted small' }, 'Open a saved sales invoice for Portal Assist or a configured GSP webhook.'),
     table([col('Invoice'), col('Party'), num('Total'), ...keys.map(([, l]) => col(l)), num('')], gstDocs().map((v) => [
       h('a', { href: `#voucher/${v.id}` }, `${v.type} #${numberOf(v)}`), v.invoice.party.name, rupees(v.invoice.total), ...keys.map(([k, l]) => edit(v, k, l)),
       h('button', { class: 'btn small', onclick: () => run(null, async () => json(`${name}-${numberOf(v).replace(/[^\w-]/g, '_')}.json`, make(state.vouchers.find(row => row.id === v.id)))) }, 'JSON')])),
@@ -258,6 +265,18 @@ export function toolViews(ui) {
       const texts = [];
       for (const file of files) texts.push(await readText(file));
       const { data: converted, skipped, warnings, tallyClosing } = fromTallyXml(texts);
+      warnings.push(...diagnostics(converted,state.allVouchers));
+      const problems = [...warnings, ...skipped.map(s=>`Skipped: ${s}`)];
+      if (problems.length) {
+        const review = h('dialog', {}, h('h3',{},`Review before import · ${problems.length} findings`),
+          h('textarea',{readonly:true,rows:12,value:problems.join('\n')}),
+          h('button',{class:'btn',onclick:()=>review.close()},'Cancel'),
+          h('button',{class:'btn',onclick:()=>review.close('ok')},'Continue with listed skips / warnings'));
+        document.body.append(review);
+        await new Promise(resolve=>{review.onclose=resolve;review.showModal();});
+        review.remove();
+        if (review.returnValue!=='ok') return;
+      }
       if (!converted.ledgers.length && !converted.items.length) throw new Error('File me ledger ya item nahi mile.');
       if (!confirm(`${converted.ledgers.length} ledger, ${converted.items.length} item, ${converted.masters.length} dusre master, ${converted.vouchers.length} voucher milenge. ${skipped.length} voucher chhutenge. Import karein?`)) return;
       await restore(converted);
@@ -297,7 +316,10 @@ export function toolViews(ui) {
       render();
     };
     return [
+      h('a',{class:'btn',href:'#tools/bulk'},'PDF diagnostics · balances & duplicates'),
       h('h3', {}, 'Export'),
+      h('button',{class:'btn',onclick:e=>run(e.target,async()=>download(`snapshot-${today()}.zip`,await bundle(snapshot()),'application/zip'))},'Full Company Snapshot (ZIP + XML)'),
+      h('a',{class:'btn',href:'#company'},'Restore ZIP as new company'),
       h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: () => json(`backup-${today()}.json`, snapshot()) }, 'Backup (JSON)'),
         h('button', { class: 'btn', onclick: () => download(`tally-${today()}.xml`, toTallyXml(snapshot()), 'application/xml') }, 'Tally XML export'),
@@ -312,7 +334,7 @@ export function toolViews(ui) {
         xmlInput(),
         result(),
         h('h3', {}, 'Backup restore'),
-        fileInput('Backup restore (JSON)', '.json', async (f) => restore(freshIds(JSON.parse(await readText(f))))),
+        fileInput('Backup restore (JSON / ZIP)', '.json,.zip', async (f) => restore(freshIds(await readBackup(f)))),
       ],
       state.user.role !== 'viewer' && [
         h('a', { href: '#tools/bulk' }, 'Import Tally PDF / CSV / Excel'),
@@ -343,6 +365,8 @@ export function toolViews(ui) {
   }
 
   const LIST = [
+    ['gsp','Statutory API Settings',()=>settings(ui)], ['plugins','TDLs & Add-Ons',()=>manager(ui)],
+    ['diagnostics','Tally XML Diagnostics',data],
     ['company', 'Company Select / Create', companies], ['banking', 'Bank Reconciliation', banking], ['cheques', 'Cheque Register / Printing', cheques],
     ['einvoice', 'e-Invoice', () => gstPortal(eInvoice, 'einvoice', [['irn', 'IRN'], ['ackNo', 'Ack no.'], ['signedQr', 'Signed QR text']])],
     ['eway', 'e-Way Bill', () => gstPortal(eWay, 'ewaybill', [['transporter', 'Transporter ID'], ['vehicle', 'Vehicle no.'], ['distance', 'Distance km'], ['ewayNo', 'e-Way bill no.']])],
@@ -350,6 +374,7 @@ export function toolViews(ui) {
   ];
 
   return {
+    statutory: v=>statutory(ui,v,[eInvoice,eWay],json,readText),
     reset() { bank = ''; log = null; report = null; },
     view(key) {
       if (key !== 'audit') log = null;

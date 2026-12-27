@@ -2,6 +2,7 @@
  * Items, GST invoices, stock / GST / outstanding reports and settings.
  * UI helpers come from app.js; all user text goes into the page through h().
  */
+import { customFields, paper } from './addons.js';
 import { trackedLines, unbilled, INVOICE_KINDS, computeInvoice, formatMoney, gstSummary, numberOf, outstanding, priceFor, stateCodeOf, stockSummary, toPaise, DOC_TYPES, VOUCHER_TYPES } from './books.js';
 import { language, setLanguage } from './lang.js';
 import qrcode from './qrcode.js';
@@ -30,7 +31,7 @@ export function businessViews(ui) {
     const digits = String(info.whatsapp || info.phone || '').replace(/\D/g, '').replace(/^0+/, '');
     const phone = digits.length === 10 ? `91${digits}` : digits;
     return [
-      h('button', { class: 'btn small', onclick: () => pdfShare(v) }, 'Invoice PDF (A4)'),
+      h('button', { class: 'btn small', onclick: () => pdfShare(v) }, `Invoice PDF (${paper(state).split(' ')[0]})`),
       h('a', { class: 'btn small', href: `https://wa.me/${phone}?text=${body}`, target: '_blank', rel: 'noopener' }, 'WhatsApp'),
       h('a', { class: 'btn small', href: `mailto:${encodeURIComponent(info.email ?? '')}?subject=${encodeURIComponent(label)}&body=${body}` }, 'Email'),
     ];
@@ -105,6 +106,7 @@ export function businessViews(ui) {
   };
 
   function itemDialog(item, { onSaved } = {}) {
+    const custom = {...item?.custom};
     const dialog = h('dialog', { class: 'master', onclose: () => dialog.remove() });
     const input = (label, name, value, extra = {}) => field(label, { name, value: value ?? '', ...extra });
     const pick = (label, name, value, kind, options) => ui.masters.labelled(label, ui.masters.select({ name, value: value ?? '', 'data-create': kind }, options));
@@ -141,6 +143,7 @@ export function businessViews(ui) {
             stockGroup: v.stockGroup,
             stockCategory: v.stockCategory,
             godown: v.godown,
+            ...(Object.keys(custom).length && {custom}),
             barcode: v.barcode,
             // Godown / batch split of the opening stock stays while its total is unchanged.
             openingLots: item && Number(v.openingQty) === item.openingQty ? item.openingLots : undefined,
@@ -155,6 +158,7 @@ export function businessViews(ui) {
           render();
           onSaved?.(id, v.name.trim());
         },
+        customFields(ui,'item',custom),
         input('Name', 'name', item?.name, { required: true, maxlength: 200 }),
         h('div', { class: 'row' }, pick('Under (stock group)', 'stockGroup', item?.stockGroup, 'stockgroup', under('stockgroup')), pick('Category', 'stockCategory', item?.stockCategory, 'stockcategory', under('stockcategory')),
           pick('Units', 'unit', item?.unit ?? 'Nos', 'unit', units)),
@@ -249,6 +253,7 @@ export function businessViews(ui) {
     const inv = v.invoice;
     draft = {
       id: v.id,
+      custom: {...v.meta?.custom},
       kind: inv.kind,
       date: v.date,
       partyId: inv.party.id,
@@ -447,6 +452,7 @@ export function businessViews(ui) {
         h('button', { type: 'button', class: 'btn small', onclick: () => { draft.extras.push({ ledgerId: '', amount: '', taxed: false }); render(); } }, '+ Charge'),
         buying && h('p', { class: 'muted small' }, 'Purchase ka extra charge stock ki cost (landed cost) me bhi judta hai.')),
       totals,
+      customFields(ui,'voucher',draft.custom ??= {}),
       field('Narration', { maxlength: 500, value: draft.narration, oninput: (e) => (draft.narration = e.target.value) }),
     );
     update();
@@ -511,6 +517,7 @@ export function businessViews(ui) {
     const headers = [col('Item'), col('HSN'), num('Qty'), num('Rate'), num('Disc'), num('GST'), num('Taxable')];
     const foot = (label, amount) => ['', '', '', '', '', label, rupees(amount)];
     return [
+      ui.statutory(v),
       h('div', { class: 'row filters' }, printButton(), shareLinks(v), h('button', { class: 'btn small write', onclick: () => editInvoice(v) }, 'Edit'), remove),
       h(
         'article',
@@ -541,6 +548,7 @@ export function businessViews(ui) {
         h('p', { class: 'small' }, ui.amountInWords(inv.total)),
         inv.reverse && h('p', { class: 'small' }, 'Reverse charge: tax bill total me shamil nahi; kharidne wala dega.'),
         inv.composition && h('p', { class: 'small' }, 'Composition taxable person, not eligible to collect tax on supplies.'),
+        v.meta?.ewayValid && h('p',{},`EWB valid until: ${v.meta.ewayValid}`),
         v.meta?.irn && h('p', { class: 'small' }, `IRN: ${v.meta.irn} · Ack: ${v.meta.ackNo ?? ''}`),
         v.meta?.ewayNo && h('p', { class: 'small' }, `e-Way Bill: ${v.meta.ewayNo} · Vehicle: ${v.meta.vehicle ?? ''}`),
         inv.payments && h('p', { class: 'small' }, `Payment: ${inv.payments.map((x) => `${x.mode} ${rupees(x.amount)}`).join(' + ')}`),
@@ -732,6 +740,7 @@ export function businessViews(ui) {
       !owner && section && section !== 'config' && h('p', {}, 'Ye setting sirf Owner badal sakta hai.'),
       show('config') && selectField('Bhasha / Language', { value: language(), onchange: (e) => setLanguage(e.target.value) }, [option('hinglish', 'Hinglish'), option('hi', 'हिन्दी')]),
       owner && show('features') && [
+        h('a',{class:'btn',href:'#tools/gsp'},'Statutory API Settings'),
         h('p', {}, h('a', { class: 'btn', href: '#company' }, 'Company: Financial Year, State, Backup / Restore')),
         selectField('GST composition scheme', { value: String(setup?.data.composition ?? 0), onchange: scheme }, [option('0', 'Nahi (regular)'), option('1', '1% trader / manufacturer'), option('5', '5% restaurant'), option('6', '6% service')]),
         h('h2', {}, 'Company'),

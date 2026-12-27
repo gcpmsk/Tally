@@ -71,7 +71,7 @@ const HEADERS = [
   '/*',
   '  X-Content-Type-Options: nosniff',
   '  Referrer-Policy: strict-origin-when-cross-origin',
-  "  Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  "  Content-Security-Policy: default-src 'self'; connect-src 'self' https:; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
   '',
 ].join('\n');
 
@@ -97,6 +97,7 @@ async function main() {
   const worker = await fs.readFile(path.join(SITE, 'sw.js'), 'utf8');
   await fs.writeFile(path.join(DIST, 'sw.js'), worker.replace("/* shell */ ['/']", JSON.stringify(['/', ...shell])));
   for (const [src, dest] of [
+    ['fflate/esm/browser.js', 'zip.js'],
     ['pdfjs-dist/build/pdf.min.mjs', 'pdf-reader.js'],
     ['pdfjs-dist/build/pdf.worker.min.mjs', 'pdf.worker.js'],
     ['read-excel-file/bundle/read-excel-file.min.js', 'xlsx-reader.js'],

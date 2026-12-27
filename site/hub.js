@@ -1,4 +1,5 @@
 /** Masters hub: Create, Alter, Chart of Accounts, and company select / create / backup / restore. */
+import { readBackup } from './bridge.js';
 import { GROUPS, STATES, balances, financialYear, formatDrCr, groupLabel, groupList, ledgerGroup, stockSummary } from './books.js';
 import { freshIds, upload } from './importer.js';
 import { tallyDate } from './classic.js';
@@ -134,7 +135,7 @@ export function masterHub(ui) {
   async function restoreAsNew(file) {
     let data;
     try {
-      data = freshIds(JSON.parse(await file.text()));
+      data = freshIds(await readBackup(file));
     } catch {
       throw new Error('Ye file padhi nahi ja rahi. Backup (JSON) file chunein.');
     }
@@ -205,7 +206,7 @@ export function masterHub(ui) {
         h('div', { class: 'row end' }, isOpen ? h('span', { class: 'muted small' }, 'Khuli hai') : h('button', { class: 'btn small', onclick: () => switchCompany(c.id) }, 'Select'), owner() && !isOpen && index > 0 && remove),
       ];
     });
-    const file = h('input', { type: 'file', accept: '.json,application/json', onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) run(null, () => restoreAsNew(f)); } });
+    const file = h('input', { type: 'file', accept: '.zip,.json,application/json', onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) run(null, () => restoreAsNew(f)); } });
     const backupName = `backup-${state.company.replace(/[^\w-]+/g, '_')}-${today()}.json`;
     return [
       h('h2', { class: 'screen' }, 'Select Company — List of Companies'),
@@ -218,7 +219,7 @@ export function masterHub(ui) {
         h('a', { class: 'btn', href: '#extra/vault' }, 'Password wala Backup'),
         owner() && h('a', { class: 'btn', href: '#tools/split' }, 'Split — naya Financial Year'),
         owner() && h('a', { class: 'btn', href: '#settings/users' }, 'Users & Roles')),
-      owner() && h('label', { class: 'field' }, h('span', {}, 'Restore: backup (JSON) file chunein — nayi company ban kar khulegi, purani company waisi hi rehti hai'), file),
+      owner() && h('label', { class: 'field' }, h('span', {}, 'Restore: backup (JSON / ZIP) file chunein — nayi company ban kar khulegi, purani company waisi hi rehti hai'), file),
     ];
   }
 

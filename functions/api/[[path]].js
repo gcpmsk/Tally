@@ -224,6 +224,12 @@ function contactInput(body) {
 const DETAIL_TEXT = ['subGroup', 'state', 'country', 'regType', 'phone', 'whatsapp', 'email', 'pan', 'bank', 'account', 'ifsc', 'tdsNature', 'tcsNature', 'priceLevel', 'contact'];
 const DETAIL_NUMBERS = ['creditDays', 'creditLimit', 'interest'];
 
+function custom(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || JSON.stringify(value).length > 12000 ||
+      Object.values(value).some(v => typeof v !== 'string' || v.length > 200)) fail(400, 'Invalid custom fields');
+  return value;
+}
+
 function detailsInput(value) {
   const out = {};
   if (!value || typeof value !== 'object') return out;
@@ -234,6 +240,7 @@ function detailsInput(value) {
     if (!Number.isFinite(n) || n < 0 || n > MAX_PAISE) fail(400, 'Credit limit / period / interest me sahi number daalein.');
     out[key] = n;
   }
+  if (value.custom) out.custom = custom(value.custom);
   if ('billWise' in value) out.billWise = value.billWise === true;
   return out;
 }
@@ -330,11 +337,12 @@ async function voucherInput(db, books, body) {
 
 /** Extra voucher details (cheque, cost centre, bill ref, TDS, payroll, …). */
 const META_KEYS = ['chequeNo', 'bankDate', 'billRef', 'costCentre', 'optional', 'postDated', 'currency', 'fxRate', 'fxAmount',
-  'irn', 'ackNo', 'ewayNo', 'vehicle', 'transporter', 'distance', 'bankDates', 'tds', 'payroll', 'voucherNo', 'voucherType', 'reference', 'refDate', 'bills', 'costs', 'signedQr', 'fxAdjust', 'mode', 'acct', 'cancelled'];
+  'custom', 'ewayValid', 'irn', 'ackNo', 'ewayNo', 'vehicle', 'transporter', 'distance', 'bankDates', 'tds', 'payroll', 'voucherNo', 'voucherType', 'reference', 'refDate', 'bills', 'costs', 'signedQr', 'fxAdjust', 'mode', 'acct', 'cancelled'];
 
 function metaInput(value) {
   const meta = {};
   for (const key of META_KEYS) if (value?.[key]) meta[key] = value[key];
+  if (meta.custom) custom(meta.custom);
   if (meta.bankDates && Object.values(meta.bankDates).some(d => d && !isRealDate(d))) fail(400, 'Invalid bank date');
   if (meta.bankDate && !isRealDate(meta.bankDate)) fail(400, 'Bank date galat hai.');
   if (meta.refDate && !isRealDate(meta.refDate)) fail(400, 'Reference date galat hai.');
@@ -739,6 +747,7 @@ function itemInput(body) {
     stockGroup: text(body.stockGroup ?? '', 'Stock group', { min: 0, max: 120 }),
     stockCategory: text(body.stockCategory ?? '', 'Stock category', { min: 0, max: 120 }),
     godown: text(body.godown ?? '', 'Godown', { min: 0, max: 60 }),
+    ...(body.custom && {custom: custom(body.custom)}),
     barcode: text(body.barcode ?? '', 'Barcode', { min: 0, max: 40 }),
   };
   if (!isPercent(data.gst)) fail(400, 'GST % galat hai.');
@@ -968,6 +977,10 @@ async function saveInvoice(ctx) {
     if (meta.tds?.kind) delete meta.tds;
     await assess(db, user.books, kind.type, date, entries, meta, invoice.taxable, voucherId);
   }
+  if (ctx.body.custom) {
+    meta ??= id ? await savedMeta(db, user.books, id) : {};
+    meta.custom = custom(ctx.body.custom);
+  }
   const fresh = id ? { label: [] } : await newVoucherRow(db, user.books, voucherId, kind.type, date, narration, { voucherNo: ctx.body.voucherNo });
   const header = id
     ? db.prepare('UPDATE vouchers SET date = ?, narration = ? WHERE id = ? AND user_id = ?').bind(date, narration, id, user.books)
@@ -1171,8 +1184,8 @@ async function updateMeta({ db, user, body, id }) {
   return json({ ok: true });
 }
 
-const MASTER_KINDS = ['group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'payhead', 'attendance', 'stockcategory', 'costcategory', 'vouchertype', 'gstsetup', 'numbering', 'printsetup', 'tdsnature', 'tcsnature', 'production', 'challan', 'leavetype', 'vchclass', 'companyinfo'];
-const OWNER_KINDS = ['gstsetup', 'numbering', 'printsetup', 'companyinfo'];
+const MASTER_KINDS = ['webtdl', 'group', 'costcentre', 'currency', 'budget', 'unit', 'stockgroup', 'godown', 'pricelist', 'bom', 'employee', 'ledgerx', 'itemx', 'scenario', 'payhead', 'attendance', 'stockcategory', 'costcategory', 'vouchertype', 'gstsetup', 'numbering', 'printsetup', 'tdsnature', 'tcsnature', 'production', 'challan', 'leavetype', 'vchclass', 'companyinfo'];
+const OWNER_KINDS = ['webtdl', 'gstsetup', 'numbering', 'printsetup', 'companyinfo'];
 
 function masterInput(body) {
   if (!MASTER_KINDS.includes(body.kind)) fail(400, 'Master type galat hai.');

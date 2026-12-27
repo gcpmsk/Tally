@@ -4,6 +4,7 @@
  * returns, and the A4 PDFs. Figures come from statements.js; every row is a
  * link, so Enter (or a tap) drills down and Esc comes back.
  */
+import { paper } from './addons.js';
 import { CASH_GROUPS, INVOICE_KINDS, STATES, amountInWords, balances, formatMoney, groupLabel, numberOf, stockSummary, typeLabel } from './books.js';
 import { AGE_LABELS, balanceSheetFull, billAgeing, buildTree, findGroup, gstDocs, gstr1, gstr1Json, gstr2, gstr3b, gstr3bJson, itemVouchers, ledgerRows, locationSummary, manufactureSummary, profitAndLossFull, stateName, trialBalanceFull } from './statements.js';
 import { drawSheet, jpegPdf, sharePdf } from './pdf.js';
@@ -354,7 +355,7 @@ export function phase3Views(ui) {
   }
   const signBlock = async (left = []) => ({ sign: { left, right: [`for ${state.company}`, 'Authorised Signatory'], image: await picture(setup().sign) } });
   const fileName = (...parts) => `${parts.join('-').replace(/[^\w-]+/g, '_')}.pdf`;
-  const save = (name, blocks) => sharePdf(name, jpegPdf(drawSheet(blocks, { footer: `${state.company} · This is a computer generated document` })), toast);
+  const save = (name, blocks, format='') => sharePdf(name, jpegPdf(drawSheet(blocks, { format, footer: state.company } ), format), toast);
 
   /** GST Tax Invoice (item invoice or accounting invoice) on A4. */
   async function invoiceBlocks(v) {
@@ -388,7 +389,7 @@ export function phase3Views(ui) {
     return [
       { title, sub: inv.kind === 'sales' && !inv.composition ? '(Original for Recipient)' : '' },
       { columns: [companyBox(logo), { w: 2, image: signedQr, imageSize: 150, lines: [`Invoice No.: ${numberOf(v)}`, `Dated: ${showDate(v.date)}`, (inv.ref || v.meta?.reference) && `Ref. No.: ${inv.ref || v.meta.reference}`, `Place of Supply: ${place}${stateName(place) ? `-${stateName(place)}` : ''}`,
-        `Reverse Charge: ${inv.reverse ? 'Yes' : 'No'}`, v.meta?.ewayNo && `e-Way Bill: ${v.meta.ewayNo}`, v.meta?.vehicle && `Vehicle: ${v.meta.vehicle}`, v.meta?.irn && { text: `IRN: ${v.meta.irn}`, size: 15 }] }] },
+        `Reverse Charge: ${inv.reverse ? 'Yes' : 'No'}`, v.meta?.ackNo && `Ack: ${v.meta.ackNo}`, v.meta?.ewayValid && `Valid: ${v.meta.ewayValid}`, v.meta?.ewayNo && `e-Way Bill: ${v.meta.ewayNo}`, v.meta?.vehicle && `Vehicle: ${v.meta.vehicle}`, v.meta?.irn && { text: `IRN: ${String(v.meta.irn).match(/[\s\S]{1,28}/g).join(" ")}`, size: 15 }] }] },
       { columns: [partyBox(kind.tax === 'Output' ? 'Buyer (Bill to)' : 'Supplier (Bill from)', inv.party.id, { name: inv.party.name, address: inv.party.address, gstin })] },
       { table: { cols: [{ label: 'Sl', w: 0.6, align: 'center' }, { label: 'Description of Goods / Services', w: 5 }, { label: 'HSN/SAC', w: 1.5, align: 'center' }, { label: 'Quantity', w: 1.7, align: 'right' }, { label: 'Rate', w: 1.6, align: 'right' }, { label: 'Disc.', w: 0.9, align: 'right' }, { label: 'GST', w: 0.9, align: 'right' }, { label: 'Amount', w: 2, align: 'right' }], rows: lines, foot: totals } },
       { lines: [{ text: 'Amount Chargeable (in words):', size: 18 }, { text: amountInWords(inv.total), bold: true }] },
@@ -429,7 +430,18 @@ export function phase3Views(ui) {
 
   async function voucherPdf(v) {
     const blocks = v.invoice || v.meta?.acct ? await invoiceBlocks(v) : await voucherBlocks(v);
-    return save(fileName(typeLabel(v), numberOf(v)), blocks);
+    const format = v.invoice || v.meta?.acct ? paper(state) : '';
+    if (format.startsWith('Thermal')) {
+      const receipt = blocks.filter(Boolean).flatMap(b => {
+        if (b.columns) return b.columns.flatMap(c => [
+          {columns:[{lines:c.lines}]}, ...(c.image ? [{columns:[{lines:[],image:c.image,imageSize:330}]}] : [])]);
+        if (!b.table) return [b];
+        const {cols,rows,foot=[]}=b.table;
+        return [...rows,...foot].map(row=>({lines:row.map((value,i)=>value && `${cols[i].label}: ${value.text ?? value}`).filter(Boolean),gap:4}));
+      });
+      return save(fileName(typeLabel(v), numberOf(v)), receipt, format);
+    }
+    return save(fileName(typeLabel(v), numberOf(v)), blocks, format);
   }
 
   /** A ledger for a period: opening, each voucher with the running balance, closing. */

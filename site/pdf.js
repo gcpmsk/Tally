@@ -1,7 +1,7 @@
 /** A4 PDFs (tax invoice, vouchers, ledger statement, reminders) made in the browser. Text is drawn on a canvas, so Hindi names work too. */
 
 /** One JPEG per A4 page wrapped into a PDF file. */
-export function jpegPdf(pages) {
+export function jpegPdf(pages, format = '') {
   const encoder = new TextEncoder();
   const chunks = [];
   const offsets = [];
@@ -22,8 +22,9 @@ export function jpegPdf(pages) {
   object(2, `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}] >>`);
   pages.forEach(({ bytes, width, height }, i) => {
     const page = 3 + i * 3;
-    const draw = 'q 595 0 0 842 0 0 cm /I Do Q';
-    object(page, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /I ${page + 2} 0 R >> >> /Contents ${page + 1} 0 R >>`);
+    const size = format.startsWith('A5') ? [420,595] : format.startsWith('Thermal') ? [227,842] : [595,842];
+    const draw = `q ${size[0]} 0 0 ${size[1]} 0 0 cm /I Do Q`;
+    object(page, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${size.join(' ')}] /Resources << /XObject << /I ${page + 2} 0 R >> >> /Contents ${page + 1} 0 R >>`);
     object(page + 1, `<< /Length ${draw.length} >>`, draw);
     object(page + 2, `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${bytes.length} >>`, bytes);
   });
@@ -35,10 +36,7 @@ export function jpegPdf(pages) {
   return out;
 }
 
-const W = 1240;
-const H = 1754;
-const M = 70;
-const CW = W - 2 * M;
+
 
 /**
  * An A4 document drawn block by block (150 dpi). Blocks:
@@ -49,7 +47,9 @@ const CW = W - 2 * M;
  *   { lines: [...] }                                 paragraphs      { sign: { left, right, image } }      { gap }
  * Widths (`w`) are shares of the page width. Long text wraps.
  */
-export function drawSheet(blocks, { footer = '' } = {}) {
+export function drawSheet(blocks, { footer = '', format = '' } = {}) {
+  const strip = format.startsWith('Thermal');
+  const W = strip ? 474 : 1240, H = 1754, M = strip ? 18 : 70, CW = W - 2*M;
   const pages = [];
   let canvas;
   let ctx;
